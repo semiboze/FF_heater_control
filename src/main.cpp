@@ -12,6 +12,7 @@
 #include <freertos/queue.h>
 #include "HeaterControl.h"
 #include "OtaMaintenance.h"
+#include "SensorOtaLock.h"
 #include "SensorPacket.h"
 #include "SensorConfig.h"
 #include "EspNowWire.h"
@@ -59,6 +60,11 @@ uint32_t configCreatedAt = 0;
 uint32_t configNextId = 0;
 uint8_t configTargetMac[6] = {};
 String configMessage = "CFG,UNKNOWN";
+ffheater::SensorOtaLock sensorOtaLock;
+uint8_t sensorFirmwareVersion = 0;
+bool sensorOtaStorageReady = false;
+uint32_t sensorOtaRequestId = 0;
+uint64_t sensorOtaSensorNonce = 0, sensorOtaParentNonce = 0;
 
 void configNotify(const String& message) {
     configMessage = message;
@@ -275,8 +281,20 @@ bool outputsIdle() {
     return startupDown.remaining() == 0;
 }
 bool canStartOta(uint32_t now) {
-    return ota.configured() && ota.supported() && !ota.active() &&
+    return !sensorOtaLock.locked() && ota.configured() && ota.supported() && !ota.active() &&
         controller.canEnterMaintenance(now) && outputsIdle();
+}
+bool canStartSensorOta(uint32_t now) {
+    return sensorOtaStorageReady && nowPeerReady && !sensorOtaLock.locked() && !ota.active() &&
+        controller.canEnterMaintenance(now) && outputsIdle();
+}
+bool canReleaseSensorOta(uint32_t now) {
+    return sensorOtaStorageReady && sensorOtaLock.canRelease() && controller.canEnterMaintenance(now) &&
+        controller.roomValid(now) && controller.ductValid(now) && outputsIdle();
+}
+bool persistSensorOtaLock(bool value) {
+    return sensorOtaStorageReady && prefs.putBool("sensorotalock", value) == 1 &&
+        prefs.getBool("sensorotalock", !value) == value;
 }
 void handleCommands(uint32_t now, ffheater::Command& effect) {
     ReceivedCommand received{};
@@ -291,6 +309,23 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
             } else if (value == "O,0") ota.cancel();
             else if (value == "H,1") beginHistory(now);
             else accepted = false;
+        } else if (sensorOtaLock.locked()) {
+            // Keep STOP effective, but neither STOP nor timeout unlocks heating.
+            if (value == "A,0" || value == "B,1" || value == "B,STOP") {
+                sensorOtaLock.cancelQueue();
+                mergeEffect(controller.stopByUser(now), effect);
+            } else if (value == "Q,0") sensorOtaLock.cancelQueue();
+            else if (value == "Q,2") {
+                accepted = effect == ffheater::Command::NONE && canReleaseSensorOta(now) && persistSensorOtaLock(false);
+                if (accepted) sensorOtaLock.release();
+            } else if (value == "H,1") beginHistory(now);
+            else accepted = false;
+        } else if (value == "Q,1") {
+            accepted = effect == ffheater::Command::NONE && canStartSensorOta(now) && persistSensorOtaLock(true);
+            if (accepted) {
+                if (configPending) configFail("OTA_CANCELLED");
+                sensorOtaLock.begin(now);
+            }
         } else if (value == "O,1") {
             accepted = effect == ffheater::Command::NONE && canStartOta(now);
             if (accepted) {
@@ -410,9 +445,9 @@ void handleBLENotify(uint32_t now) {
     lastNotifyTime = now;
     const auto& settings = controller.settings;
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
-    char message[224];
+    char message[240];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,26,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,27,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -434,7 +469,9 @@ void handleBLENotify(uint32_t now) {
         controller.canReleaseCooldown(now) && !buttons[BTN_ON].high && !buttons[BTN_OFF].high ? 1U : 0U,
         static_cast<unsigned>(settings.startupDownCount), static_cast<unsigned>(startupDown.remaining()),
         ota.state(), canStartOta(now) ? 1U : 0U,
-        static_cast<unsigned long>(ota.remainingSeconds(now)));
+        static_cast<unsigned long>(ota.remainingSeconds(now)),
+        static_cast<unsigned>(sensorOtaLock.state()), canStartSensorOta(now) ? 1U : 0U,
+        canReleaseSensorOta(now) ? 1U : 0U, static_cast<unsigned>(sensorFirmwareVersion));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -468,6 +505,9 @@ void newNowKey() {
 }
 void handleNowCommand(const String& command) {
     if (ota.active()) { Serial.println("OTA maintenance active; use BLE cancel or wait"); return; }
+    if (sensorOtaLock.locked() && command != "OTA STATUS" && command != "NOW STATUS") {
+        Serial.println("Sensor OTA lock active; restore telemetry and release in BLE UI"); return;
+    }
     if (command == "OTA STATUS") {
         Serial.printf("OTA password: %s / partitions: %s\n", ota.configured() ? "SET" : "NOT SET", ota.supported() ? "READY" : "UNSUPPORTED");
     } else if (command == "OTA INIT" || command == "OTA RESET") {
@@ -555,6 +595,34 @@ void handleRadioPackets() {
             Serial.printf("Encrypted sensor RX room=%.1f duct=%.1f\n",
                 packet.data.roomTemp, packet.data.ductTemp);
             controller.receive(packet.data.roomTemp, packet.data.ductTemp, packet.receivedAt);
+            if (sensorOtaLock.locked()) {
+                const uint32_t now = millis();
+                sensorOtaLock.tick(now);
+                if (sensorOtaLock.queued()) {
+                    // A fresh hot reading can veto a previously queued request.
+                    if (!controller.canEnterMaintenance(now) || !outputsIdle()) {
+                        sensorOtaLock.cancelQueue();
+                        continue;
+                    }
+                    ffnow::ConfigSecureFrame request{};
+                    request.kind = ffnow::CONFIG;
+                    request.sensorNonce = sample.sensorNonce;
+                    request.parentNonce = sample.parentNonce;
+                    request.config.op = ffheater::CONFIG_OTA;
+                    if (++configNextId == 0) ++configNextId;
+                    request.config.requestId = configNextId;
+                    if (esp_now_send(sensorMac, reinterpret_cast<const uint8_t*>(&request), sizeof(request)) == ESP_OK) {
+                        sensorOtaRequestId = configNextId;
+                        sensorOtaSensorNonce = sample.sensorNonce;
+                        sensorOtaParentNonce = sample.parentNonce;
+                        // No automatic retry after enqueue: missing ACK is ambiguous.
+                        sensorOtaLock.sent();
+                    }
+                } else {
+                    sensorOtaLock.sample(std::isfinite(packet.data.roomTemp) && std::isfinite(packet.data.ductTemp));
+                }
+                continue;
+            }
             if (configPending && millis() - configCreatedAt < 600000UL) {
                 if (pendingConfig.op == ffheater::CONFIG_SET &&
                     (controller.active() || controller.state() != ffheater::HeaterState::OFF)) {
@@ -578,6 +646,17 @@ void handleRadioPackets() {
         }
         ffnow::ConfigSecureFrame report{};
         if (ffnow::parse(rx.bytes, rx.size, report, ffnow::REPORT)) {
+            if (sensorOtaLock.locked()) {
+                const auto& c = report.config;
+                if (sensorOtaLock.state() == ffheater::SensorOtaLock::SENT &&
+                    report.sensorNonce == sensorOtaSensorNonce && report.parentNonce == sensorOtaParentNonce &&
+                    c.requestId == sensorOtaRequestId && c.magic == ffheater::CONFIG_MAGIC &&
+                    c.version == ffheater::CONFIG_VERSION && c.op == ffheater::CONFIG_REPORT) {
+                    sensorFirmwareVersion = c.reserved;
+                    sensorOtaLock.report(c.status == ffheater::CONFIG_OTA_READY);
+                }
+                continue;
+            }
             if (!configPending || report.sensorNonce != configSensorNonce ||
                 report.parentNonce != configParentNonce ||
                 report.config.requestId != pendingConfig.requestId ||
@@ -586,6 +665,7 @@ void handleRadioPackets() {
                 report.config.version != ffheater::CONFIG_VERSION ||
                 report.config.op != ffheater::CONFIG_REPORT) continue;
             const auto& c = report.config;
+            sensorFirmwareVersion = c.reserved;
             if (c.status == ffheater::CONFIG_OK && ffheater::validConfig(c) &&
                 (pendingConfig.op == ffheater::CONFIG_GET ||
                 (c.roomTenths == pendingConfig.roomTenths &&
@@ -614,7 +694,9 @@ void setup() {
         while (true) delay(1000);
     }
 
-    prefs.begin("heater-config", false);
+    sensorOtaStorageReady = prefs.begin("heater-config", false);
+    // On NVS failure fail closed. On reboot an outstanding request remains locked.
+    sensorOtaLock.restore(!sensorOtaStorageReady || prefs.getBool("sensorotalock", false));
     ota.configure(prefs.getString("otapass", ""));
     Serial.printf("OTA image target: %s\n", ffheater::OtaMaintenance::imageMarker());
     ffheater::Settings saved;
@@ -686,18 +768,19 @@ void loop() {
     if (nowPeerReady) handleRadioPackets();
 
     const uint32_t now = millis();
+    sensorOtaLock.tick(now);
     if (configPending && now - configCreatedAt >= 600000UL) configFail("TIMEOUT");
     ffheater::Command effect = controller.tick(now);
     handleCommands(now, effect);
     mergeEffect(controller.tick(now), effect);
     // Apply once: a same-iteration OFF always wins over ON.
     if (effect == ffheater::Command::OFF) triggerButton(BTN_OFF);
-    else if (!ota.active() && effect == ffheater::Command::ON) {
+    else if (!ota.active() && !sensorOtaLock.locked() && effect == ffheater::Command::ON) {
         if (triggerButton(BTN_ON)) startupDown.arm(millis(), controller.settings.startupDownCount);
     }
     if (controller.state() == ffheater::HeaterState::OFF) startupDown.cancel();
     const uint32_t downNow = millis();
-    if (!ota.active() && effect == ffheater::Command::NONE && startupDown.ready(downNow) &&
+    if (!ota.active() && !sensorOtaLock.locked() && effect == ffheater::Command::NONE && startupDown.ready(downNow) &&
         !buttons[BTN_ON].high && !buttons[BTN_OFF].high &&
         !buttons[BTN_UP].high && !buttons[BTN_DOWN].high) {
         if (triggerButton(BTN_DOWN)) startupDown.sent(downNow);

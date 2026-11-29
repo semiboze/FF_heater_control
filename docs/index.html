@@ -118,7 +118,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v28</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v29</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -175,7 +175,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-parent-ota-ipv4-mapped-v28</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-sensor-ota-v29</small></details>
     </div>
 </section>
 
@@ -272,6 +272,14 @@
         </div>
     </div>
     <div class="card">
+        <h3>子機ファームウェア更新（OTA）</h3>
+        <p id="sensorOtaStatus" role="status">親機の状態を確認中</p>
+        <p class="sensor-note">更新中は親機の点火を禁止します。子機の起床を待ち、専用Wi-Fi FF-Sensor-OTA に接続して <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">子機の更新ページ</a> を開いてください。更新後は通常のWi-Fiへ戻し、BLE接続と温度の復帰を確認してロックを解除します。</p>
+        <button type="button" id="sensorOtaStartBtn" class="btn" disabled onclick="startSensorOta()">子機OTAを開始</button>
+        <button type="button" id="sensorOtaCancelBtn" class="btn" hidden disabled onclick="cancelSensorOta()">未送信の開始要求を中止</button>
+        <button type="button" id="sensorOtaReleaseBtn" class="btn" hidden disabled onclick="releaseSensorOta()">更新終了・運転禁止を解除</button>
+    </div>
+    <div class="card">
         <h3>センサー設定</h3>
         <div class="sensor-actions" aria-label="センサー設定の送信操作">
             <div class="flex">
@@ -366,6 +374,7 @@ const AUTO_CONFIG_IDS = ['setOn', 'setOff', 'setDuct', 'setIgnSec', 'setIgnMax',
 let cooldownReleaseAllowed = false;
 let controlStatusAt = 0;
 let otaReady = false, otaActive = false;
+let sensorOtaState = null, sensorOtaReady = false, sensorOtaRelease = false;
 function renderAutoSettings() {
     const a = appliedAutoSettings;
     const values = a ? [
@@ -398,7 +407,7 @@ let activePanel = 'status';
 // Lock configuration actions while the previous sensor request is in progress.
 // Keep readback and actual SET completion clearly distinguishable.
 function updateSensorActionButtons() {
-    const connected = !!(cmdCharacteristic && bleDevice?.gatt?.connected) && !otaActive;
+    const connected = !!(cmdCharacteristic && bleDevice?.gatt?.connected) && !otaActive && !(sensorOtaState > 0);
     document.getElementById('sensorReadBtn').disabled = !connected || sensorRequestPending;
     document.getElementById('sensorSaveBtn').disabled =
         !connected || sensorRequestPending || !sensorApplied || !heaterStopped;
@@ -538,7 +547,7 @@ function switchPanel(panel) {
     alignBottomTabs();
 }
 async function readSensorSettings() {
-    if (otaActive) return false;
+    if (otaActive || sensorOtaState > 0) return false;
     if (!sensorConfigCharacteristic) { sensorFeedback('この親機にセンサー設定用BLE機能がありません。'); return false; }
     if (sensorRequestPending) {
         sensorFeedback('前の設定要求を処理中です。完了後にもう一度読み出してください。');
@@ -812,7 +821,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v28\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v29\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -839,7 +848,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v28; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v29; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -875,6 +884,7 @@ function setControlsEnabled(enabled) {
     const buttons = document.querySelectorAll('.card button');
     buttons.forEach(btn => { if (!btn.hasAttribute('data-ble-diagnostics')) btn.disabled = !enabled; });
     document.getElementById('otaStartBtn').disabled = !enabled || !otaReady;
+    renderSensorOta(enabled);
 }
 
 function clearLiveStatus() {
@@ -882,6 +892,9 @@ function clearLiveStatus() {
     cooldownReleaseAllowed = false;
     controlStatusAt = 0;
     otaReady = false; otaActive = false;
+    sensorOtaState = null; sensorOtaReady = false; sensorOtaRelease = false;
+    document.getElementById('sensorOtaStatus').innerText = '親機の状態を確認中';
+    renderSensorOta(false);
     document.getElementById('otaStatus').innerText = '親機の状態を確認中';
     document.getElementById('otaStartBtn').disabled = true;
     document.getElementById('otaConnection').hidden = true;
@@ -1321,7 +1334,7 @@ function handleStatusUpdate(event) {
         const cooldownSeconds = readNumber(parts, 21);
         const startupDownCount = readNumber(parts, 26);
         const firmwareVersion = readNumber(parts, 20);
-        ignitionSettingsSupported = [23, 24, 25, 26].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        ignitionSettingsSupported = [23, 24, 25, 26, 27].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? `親機ファームウェア v${firmwareVersion} 対応` : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
         document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
@@ -1355,6 +1368,15 @@ function handleStatusUpdate(event) {
             (remainingDown ? '残り ' + remainingDown + '回' : 'なし') : '--';
         const otaCode = ignitionSettingsSupported ? readNumber(parts,28) : null;
         otaActive = otaCode === 2 || otaCode === 3 || otaCode === 4;
+        sensorOtaState = firmwareVersion === 27 ? readNumber(parts,31) : null;
+        sensorOtaReady = sensorOtaState === 0 && readNumber(parts,32) === 1;
+        sensorOtaRelease = sensorOtaState > 0 && readNumber(parts,33) === 1;
+        const childVersion = readNumber(parts,34);
+        const sensorOtaLabels = ['通常モード','子機の起床待ち（運転禁止）','開始要求送信済み・Wi-Fiを確認（運転禁止）','子機OTA起動確認済み（運転禁止）','復帰確認待ち（運転禁止）'];
+        document.getElementById('sensorOtaStatus').innerText = sensorOtaState === null ? '子機OTAには親機v27が必要です' :
+            (sensorOtaLabels[sensorOtaState] || '状態不明') + (childVersion > 0 ? ' / 子機v' + childVersion : '') +
+            (sensorOtaRelease ? ' / 温度復帰確認済み・解除可能' : '');
+        renderSensorOta(true);
         otaReady = otaCode === 1 && readNumber(parts,29) === 1;
         const otaStates = ['初回USB設定が必要（OTA INIT）','通常モード','OTA待機中','OTA転送・検証中','OTA終了・再起動準備中','OTA用パーティションなし'];
         document.getElementById('otaStatus').innerText = otaCode === null ? 'OTA対応親機を確認中' :
@@ -1387,6 +1409,28 @@ function handleStatusUpdate(event) {
     }
 }
 
+function renderSensorOta(enabled) {
+    const locked = sensorOtaState > 0;
+    document.getElementById('sensorOtaStartBtn').disabled = !enabled || !sensorOtaReady;
+    const cancel = document.getElementById('sensorOtaCancelBtn'), release = document.getElementById('sensorOtaReleaseBtn');
+    cancel.hidden = sensorOtaState !== 1; cancel.disabled = !enabled || cancel.hidden;
+    release.hidden = !locked; release.disabled = !enabled || !sensorOtaRelease;
+}
+async function startSensorOta() {
+    if (!sensorOtaReady || Date.now() - controlStatusAt > 5000) return false;
+    if (!confirm('ヒーター本体の燃焼・冷却ファンが完全に停止しましたか？子機更新中は運転を禁止します。')) return false;
+    cancelAutoStart();
+    return await sendCommand('Q,1');
+}
+async function cancelSensorOta() {
+    if (sensorOtaState !== 1) return false;
+    return await sendCommand('Q,0');
+}
+async function releaseSensorOta() {
+    if (!sensorOtaRelease || Date.now() - controlStatusAt > 5000) return false;
+    if (!confirm('子機のOTAが終了し、温度が復帰しましたか？ヒーターが完全に停止・冷却済みであることを確認してください。解除のみ行い、自動点火はしません。')) return false;
+    return await sendCommand('Q,2');
+}
 async function startOtaMode() {
     if (!otaReady || Date.now() - controlStatusAt > 5000) {
         setCommandFeedback('停止・冷却完了と最新の親機BLE状態を確認してください。', true); return false;
@@ -1419,6 +1463,9 @@ async function releaseCooldown() {
 async function sendCommand(cmd) {
     const isStop = cmd === 'B,1' || cmd === 'A,0' || cmd === 'B,STOP';
     const isHistoryRequest = cmd === 'H,1';
+    if (sensorOtaState > 0 && !isStop && !isHistoryRequest && cmd !== 'Q,0' && cmd !== 'Q,2') {
+        setCommandFeedback('子機OTA中は運転・設定操作を禁止しています。', true); return false;
+    }
     if (isStop) cancelAutoStart();
     if (!cmdCharacteristic || !bleDevice?.gatt.connected) {
         if (!isHistoryRequest) setCommandFeedback('ESP32と接続されていません。', true);
@@ -1463,7 +1510,7 @@ async function sendCommand(cmd) {
 
 async function saveSettings(useApplied = false) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        setCommandFeedback('対応親機（v23～v26）の状態を受信してから設定を保存してください。', true);
+        setCommandFeedback('対応親機（v23～v27）の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];
