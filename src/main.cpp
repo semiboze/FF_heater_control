@@ -132,7 +132,7 @@ bool oldDeviceConnected = false;
 #ifdef TARGET_ESP32_S3
 constexpr int PIN_ON = 1, PIN_OFF = 2, PIN_UP = 3, PIN_DOWN = 4;
 #else
-constexpr int PIN_ON = 25, PIN_OFF = 32, PIN_UP = 26, PIN_DOWN = 27;
+constexpr int PIN_ON = 33, PIN_OFF = 32, PIN_UP = 26, PIN_DOWN = 27;
 #endif
 enum ButtonType { BTN_ON, BTN_OFF, BTN_UP, BTN_DOWN };
 struct ButtonPulse {
