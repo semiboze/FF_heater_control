@@ -144,6 +144,10 @@ public:
         restoreCooldown(now);
         if (cooldownDurationMs_ < COOLDOWN_MS) cooldownDurationMs_ = COOLDOWN_MS;
     }
+    bool canEnterMaintenance(uint32_t now) const {
+        return !active_ && state_ == HeaterState::OFF && !cooldownActive(now) &&
+            roomValid(now) && ductValid(now) && duct.temperature - room.temperature < 4.0f;
+    }
     bool canReleaseCooldown(uint32_t now) const {
         return !active_ && state_ == HeaterState::OFF && cooldownActive(now) &&
             roomValid(now) && ductValid(now) &&

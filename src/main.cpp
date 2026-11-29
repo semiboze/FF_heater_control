@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include "HeaterControl.h"
+#include "OtaMaintenance.h"
 #include "SensorPacket.h"
 #include "SensorConfig.h"
 #include "EspNowWire.h"
@@ -141,6 +142,7 @@ ButtonPulse buttons[] = {{PIN_ON, "電源ON", 0, false, false}, {PIN_OFF, "電�
 Preferences prefs;
 ffheater::Controller controller;
 ffheater::StartupDownSequence startupDown;
+ffheater::OtaMaintenance ota;
 bool persistedCooldown = false;
 
 #ifdef TARGET_ESP32_S3
@@ -268,12 +270,30 @@ void mergeEffect(ffheater::Command incoming, ffheater::Command& effect) {
     if (incoming == ffheater::Command::OFF || effect == ffheater::Command::NONE) effect = incoming;
 }
 
+bool outputsIdle() {
+    for (const auto& pulse : buttons) if (pulse.high) return false;
+    return startupDown.remaining() == 0;
+}
+bool canStartOta(uint32_t now) {
+    return ota.configured() && ota.supported() && !ota.active() &&
+        controller.canEnterMaintenance(now) && outputsIdle() && !configPending;
+}
 void handleCommands(uint32_t now, ffheater::Command& effect) {
     ReceivedCommand received{};
     while (xQueueReceive(commandQueue, &received, 0) == pdTRUE) {
         const String value(received.text);
         bool accepted = true;
-        if (value == "C,GET" || value == "C,RESET" || value.startsWith("C,SET,")) {
+        if (ota.active()) {
+            // Only STOP (also cancels OTA), cancel and read-only history are allowed.
+            if (value == "A,0" || value == "B,1" || value == "B,STOP") {
+                ota.cancel();
+                mergeEffect(controller.stopByUser(now), effect);
+            } else if (value == "O,0") ota.cancel();
+            else if (value == "H,1") beginHistory(now);
+            else accepted = false;
+        } else if (value == "O,1") {
+            accepted = effect == ffheater::Command::NONE && canStartOta(now) && ota.start(now);
+        } else if (value == "C,GET" || value == "C,RESET" || value.startsWith("C,SET,")) {
             accepted = nowPeerReady && !configPending;
             if (accepted) {
                 ffheater::ConfigFrame next{};
@@ -386,7 +406,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[224];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,21,%lu,%ld,%ld,%ld,%u,%u,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,22,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -406,7 +426,9 @@ void handleBLENotify(uint32_t now) {
         static_cast<long>(controller.ignitionRemainingSeconds(now)),
         outputAgeSeconds(BTN_ON), outputAgeSeconds(BTN_OFF),
         controller.canReleaseCooldown(now) && !buttons[BTN_ON].high && !buttons[BTN_OFF].high ? 1U : 0U,
-        static_cast<unsigned>(settings.startupDownCount), static_cast<unsigned>(startupDown.remaining()));
+        static_cast<unsigned>(settings.startupDownCount), static_cast<unsigned>(startupDown.remaining()),
+        ota.state(), canStartOta(now) ? 1U : 0U,
+        static_cast<unsigned long>(ota.remainingSeconds(now)));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -439,7 +461,20 @@ void newNowKey() {
     memset(next, 0, sizeof(next));
 }
 void handleNowCommand(const String& command) {
-    if (command == "NOW STATUS") {
+    if (ota.active()) { Serial.println("OTA maintenance active; use BLE cancel or wait"); return; }
+    if (command == "OTA STATUS") {
+        Serial.printf("OTA password: %s / partitions: %s\n", ota.configured() ? "SET" : "NOT SET", ota.supported() ? "READY" : "UNSUPPORTED");
+    } else if (command == "OTA INIT" || command == "OTA RESET") {
+        if (!heaterStoppedForKeyChange() || !outputsIdle()) { Serial.println("ERROR: stop heater first"); return; }
+        if (command == "OTA INIT" && ota.configured()) { Serial.println("OTA password already set; use OTA RESET to replace it"); return; }
+        char password[25]{};
+        snprintf(password, sizeof(password), "%08lx%08lx%08lx",
+            static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
+        if (prefs.putString("otapass", password) != 24) { Serial.println("ERROR: OTA password save failed"); return; }
+        ota.configure(String(password));
+        Serial.printf("OTA password (save locally, shown once): %s\n", password);
+        memset(password, 0, sizeof(password));
+    } else if (command == "NOW STATUS") {
         Serial.print("ESP-NOW key: "); Serial.println(nowKeyReady ? "SET" : "NOT SET");
         Serial.print("Sensor MAC: ");
         if (nowPrefs.getBytesLength("sensor") == 6) { printMac(sensorMac); Serial.println(); }
@@ -574,6 +609,8 @@ void setup() {
     }
 
     prefs.begin("heater-config", false);
+    ota.configure(prefs.getString("otapass", ""));
+    Serial.printf("OTA image target: %s\n", ffheater::OtaMaintenance::imageMarker());
     ffheater::Settings saved;
     saved.durationMinutes = prefs.getInt("duration", 60);
     saved.onTemperature = prefs.getFloat("ontemp", 10.0);
@@ -649,12 +686,12 @@ void loop() {
     mergeEffect(controller.tick(now), effect);
     // Apply once: a same-iteration OFF always wins over ON.
     if (effect == ffheater::Command::OFF) triggerButton(BTN_OFF);
-    else if (effect == ffheater::Command::ON) {
+    else if (!ota.active() && effect == ffheater::Command::ON) {
         if (triggerButton(BTN_ON)) startupDown.arm(millis(), controller.settings.startupDownCount);
     }
     if (controller.state() == ffheater::HeaterState::OFF) startupDown.cancel();
     const uint32_t downNow = millis();
-    if (effect == ffheater::Command::NONE && startupDown.ready(downNow) &&
+    if (!ota.active() && effect == ffheater::Command::NONE && startupDown.ready(downNow) &&
         !buttons[BTN_ON].high && !buttons[BTN_OFF].high &&
         !buttons[BTN_UP].high && !buttons[BTN_DOWN].high) {
         if (triggerButton(BTN_DOWN)) startupDown.sent(downNow);
@@ -669,5 +706,6 @@ void loop() {
     sampleHistory(now);
     handleBLENotify(now);
     sendHistory(now);
+    ota.service(now, outputsIdle());
     delay(1);
 }

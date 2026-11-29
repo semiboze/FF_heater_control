@@ -512,14 +512,29 @@ void startup_down_nonblocking_sequence() {
     CHECK(!sequence.ready(30000));
     const uint32_t beforeWrap = std::numeric_limits<uint32_t>::max() - 1000;
     sequence.arm(beforeWrap, 2);
-    CHECK(sequence.ready(beforeWrap + 2000UL));
+    CHECK(sequence.ready(static_cast<uint32_t>(beforeWrap + 2000UL)));
     sequence.sent(static_cast<uint32_t>(beforeWrap + 2000UL));
     CHECK(sequence.remaining() == 1);
+}
+void maintenance_requires_cold_stopped_fresh_sensors() {
+    Rig rig;
+    CHECK(rig.controller.canEnterMaintenance(rig.now));
+    CHECK(rig.start() == Command::ON);
+    CHECK(!rig.controller.canEnterMaintenance(rig.now));
+    CHECK(rig.controller.stopByUser(rig.now) == Command::OFF);
+    CHECK(!rig.controller.canEnterMaintenance(rig.now));
+    rig.advance(10 * MINUTE, 8, 20);
+    CHECK(!rig.controller.canEnterMaintenance(rig.now));
+    rig.step(1, 8, 8);
+    CHECK(rig.controller.canEnterMaintenance(rig.now));
+    rig.now += 150000;
+    CHECK(!rig.controller.canEnterMaintenance(rig.now));
 }
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
+        {"OTA requires cold stopped fresh sensors", maintenance_requires_cold_stopped_fresh_sensors},
         {"startup DOWN sequence timing, disable, cancel and wrap", startup_down_nonblocking_sequence},
         {"configured cooldown and guarded release", configured_cooldown_and_release},
         {"manual transition and retry countdown", manual_transition_and_retry_countdown},
