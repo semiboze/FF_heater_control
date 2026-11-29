@@ -118,7 +118,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v29</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v30</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -130,12 +130,10 @@
         <div><small>ヒーター状態（推定）</small><strong id="liveHeater">不明</strong></div>
     </div>
     <div class="live-row"><span id="liveRetryLabel">次の点火判定まで</span><strong id="liveRetry">--</strong></div>
-    <div class="live-row"><span>再点火待機残り</span><strong id="liveCooldown">--</strong></div>
+    <div class="live-row" id="liveCooldownRow" hidden><span>再点火待機残り</span><strong id="liveCooldown">--</strong></div>
     <div class="live-row"><span>最終ON出力</span><strong id="lastOnOutput">--</strong></div>
     <div class="live-row"><span>最終OFF出力</span><strong id="lastOffOutput">--</strong></div>
     <div class="live-row"><span>点火時の温度DOWN</span><strong id="liveStartupDown">--</strong></div>
-    <button type="button" id="releaseCooldownBtn" class="btn" hidden disabled onclick="releaseCooldown()">再点火待機を解除（冷却完了確認）</button>
-    <small id="releaseCooldownNote" hidden>解除には自動停止、両センサー正常、ダクト温度低下が必要です。冷却完了は本体で確認してください。</small>
 </section>
 
 <!-- Common graph is visible in 状態 / 手動 / 自動, but not センサー設定. -->
@@ -172,10 +170,10 @@
     <p>温度制御: <strong><span id="controlMode">--</span></strong></p>
     <p>室温代替運転の残り時間: <strong><span id="fallbackRemain">--</span></strong></p>
     <p>点火ON送信: <strong><span id="ignitionAttempts">--</span></strong></p>
-    <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
+    <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-sensor-ota-v29</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-sensor-ota-v30</small></details>
     </div>
 </section>
 
@@ -262,6 +260,8 @@
         <h3>親機ファームウェア更新（OTA）</h3>
         <p id="otaStatus" role="status">親機の状態を確認中</p>
         <p class="sensor-note">子機の通信がなくても更新できます。v24以降は子機設定の応答待ちを中止して更新できます。ヒーターの燃焼・冷却ファンが完全に停止してから開始してください。更新中は点火・自動運転開始を禁止します。</p>
+    <button type="button" id="releaseCooldownBtn" class="btn" hidden disabled onclick="releaseCooldown()">冷却待機を解除（本体の冷却完了確認）</button>
+    <small id="releaseCooldownNote" hidden>解除には自動停止、両センサー正常、ダクト温度低下が必要です。冷却完了は本体で確認してください。</small>
         <button type="button" id="otaStartBtn" class="btn" disabled onclick="startOtaMode()">OTAモードを開始</button>
         <div id="otaConnection" hidden>
             <p>Wi-Fi: <strong>FF-Heater-OTA</strong>（初回USBで設定したパスワード）</p>
@@ -821,7 +821,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v29\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v30\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -848,7 +848,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v29; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v30; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -890,6 +890,8 @@ function setControlsEnabled(enabled) {
 function clearLiveStatus() {
     ignitionSettingsSupported = false;
     cooldownReleaseAllowed = false;
+    document.getElementById('liveCooldownRow').hidden = true;
+    document.getElementById('cooldownRemainRow').hidden = true;
     controlStatusAt = 0;
     otaReady = false; otaActive = false;
     sensorOtaState = null; sensorOtaReady = false; sensorOtaRelease = false;
@@ -1334,7 +1336,7 @@ function handleStatusUpdate(event) {
         const cooldownSeconds = readNumber(parts, 21);
         const startupDownCount = readNumber(parts, 26);
         const firmwareVersion = readNumber(parts, 20);
-        ignitionSettingsSupported = [23, 24, 25, 26, 27].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        ignitionSettingsSupported = [23, 24, 25, 26, 27, 28].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? `親機ファームウェア v${firmwareVersion} 対応` : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
         document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
@@ -1342,13 +1344,16 @@ function handleStatusUpdate(event) {
             '室温を取得できない状態で30分経過したため停止', '室温がOFF設定温度に達したため停止'];
         document.getElementById('stopReason').innerText = stopReasons[readNumber(parts, 16)] || '--';
         const cooldown = readNumber(parts, 17);
+        const showAutoCooldown = parts[3] === '1' || firmwareVersion < 28;
+        document.getElementById('liveCooldownRow').hidden = !showAutoCooldown;
+        document.getElementById('cooldownRemainRow').hidden = !showAutoCooldown;
         document.getElementById('cooldownRemain').innerText = cooldown === 0 ? '待機なし' : formatSeconds(cooldown);
 
         controlStatusAt = Date.now();
         const retry = ignitionSettingsSupported ? readNumber(parts, 22) : null;
         const heater = readNumber(parts, 4);
         document.getElementById('liveAuto').innerText = parts[3] === '1' ? '有効' : parts[3] === '0' ? '無効' : '不明';
-        document.getElementById('liveHeater').innerText = heater === 0 && cooldown > 0 ? '再点火待機中' : (states[heater] || '不明');
+        document.getElementById('liveHeater').innerText = heater === 0 && cooldown > 0 && showAutoCooldown ? '再点火待機中' : (states[heater] || '不明');
         document.getElementById('liveRetryLabel').innerText = attempts >= maxAttempts ? '最終点火判定まで' : '次の点火試行まで';
         document.getElementById('liveRetry').innerText = retry === null || retry < 0 ? '--' : formatSeconds(retry);
         document.getElementById('liveCooldown').innerText = cooldown === 0 ? '待機なし' : formatSeconds(cooldown);
@@ -1368,7 +1373,7 @@ function handleStatusUpdate(event) {
             (remainingDown ? '残り ' + remainingDown + '回' : 'なし') : '--';
         const otaCode = ignitionSettingsSupported ? readNumber(parts,28) : null;
         otaActive = otaCode === 2 || otaCode === 3 || otaCode === 4;
-        sensorOtaState = firmwareVersion === 27 ? readNumber(parts,31) : null;
+        sensorOtaState = [27, 28].includes(firmwareVersion) ? readNumber(parts,31) : null;
         sensorOtaReady = sensorOtaState === 0 && readNumber(parts,32) === 1;
         sensorOtaRelease = sensorOtaState > 0 && readNumber(parts,33) === 1;
         const childVersion = readNumber(parts,34);
@@ -1510,7 +1515,7 @@ async function sendCommand(cmd) {
 
 async function saveSettings(useApplied = false) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        setCommandFeedback('対応親機（v23～v27）の状態を受信してから設定を保存してください。', true);
+        setCommandFeedback('対応親機（v23～v28）の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];
