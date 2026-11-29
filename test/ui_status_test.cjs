@@ -9,13 +9,17 @@ const elements = new Map();
 for (const match of html.matchAll(/id="([^"]+)"/g)) {
     elements.set(match[1], { innerText: '', value: '', style: {}, addEventListener() {} });
 }
-const buttons = [{ disabled: false }, { disabled: false }];
+const buttons = Array.from({ length: 2 }, () => ({ disabled: false, hasAttribute: () => false }));
 let timerSequence = 0;
 const pendingTimers = new Map();
+// Keep the cosmetic 30-second feedback timer separate from command deadlines.
+const feedbackTimers = new Map();
+const intervals = new Map();
 const context = vm.createContext({
     document: {
         getElementById: id => elements.get(id),
         querySelectorAll: () => buttons,
+        visibilityState: 'visible',
         addEventListener() {}
     },
     window: { addEventListener() {} },
@@ -24,12 +28,19 @@ const context = vm.createContext({
     confirm: () => true,
     setTimeout: (callback, delay) => {
         const id = ++timerSequence;
-        pendingTimers.set(id, { callback, delay });
+        (delay === 30000 ? feedbackTimers : pendingTimers).set(id, { callback, delay });
         return id;
     },
-    clearTimeout: id => pendingTimers.delete(id)
+    clearTimeout: id => { pendingTimers.delete(id); feedbackTimers.delete(id); },
+    setInterval: (callback, delay) => {
+        const id = ++timerSequence;
+        intervals.set(id, { callback, delay });
+        return id;
+    },
+    clearInterval: id => intervals.delete(id)
 });
 vm.runInContext(script, context);
+assert.equal([...intervals.values()].filter(timer => timer.delay === 1000).length, 1, 'The periodic sensor age timer must be registered');
 const run = code => vm.runInContext(code, context);
 const value = id => elements.get(id).innerText;
 const packet = fields => context.handleStatusUpdate({ target: { value: new TextEncoder().encode(fields.join(',')) } });
