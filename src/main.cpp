@@ -132,7 +132,7 @@ bool oldDeviceConnected = false;
 #ifdef TARGET_ESP32_S3
 constexpr int PIN_ON = 1, PIN_OFF = 2, PIN_UP = 3, PIN_DOWN = 4;
 #else
-constexpr int PIN_ON = 33, PIN_OFF = 32, PIN_UP = 26, PIN_DOWN = 27;
+constexpr int PIN_ON = 25, PIN_OFF = 32, PIN_UP = 26, PIN_DOWN = 27;
 #endif
 enum ButtonType { BTN_ON, BTN_OFF, BTN_UP, BTN_DOWN };
 struct ButtonPulse {
@@ -383,7 +383,8 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 startPattern(PATTERN_AUTO);
             }
         } else if (value == "B,0") {
-            if (effect == ffheater::Command::OFF || buttons[BTN_OFF].high || controller.cooldownActive(now)) accepted = false;
+            if (effect == ffheater::Command::OFF || buttons[BTN_OFF].high ||
+                (controller.active() && controller.cooldownActive(now))) accepted = false;
             else {
                 controller.recordManualOn(now);
                 mergeEffect(ffheater::Command::ON, effect);
@@ -447,7 +448,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[240];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,27,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,28,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
