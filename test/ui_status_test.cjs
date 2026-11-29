@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../docs/index.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const elements = new Map();
+const documentEvents = new Map();
 for (const match of html.matchAll(/id="([^"]+)"/g)) {
     elements.set(match[1], { innerText: '', value: '', style: {}, addEventListener() {} });
 }
@@ -20,7 +21,7 @@ const context = vm.createContext({
         getElementById: id => elements.get(id),
         querySelectorAll: () => buttons,
         visibilityState: 'visible',
-        addEventListener() {}
+        addEventListener(type, callback) { documentEvents.set(type, callback); }
     },
     window: { addEventListener() {} },
     TextEncoder, TextDecoder, Date, console,
@@ -46,7 +47,7 @@ const value = id => elements.get(id).innerText;
 const packet = fields => context.handleStatusUpdate({ target: { value: new TextEncoder().encode(fields.join(',')) } });
 const flushWrites = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const acknowledge = async command => { await flushWrites(); packet(['ACK', command]); };
-const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '5', '0', '1', '1', '0', '-1', '1', '0', '0', '300', '3', '19'];
+const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '4', '0', '1', '1', '0', '-1', '1', '0', '0', '300', '3', '19'];
 packet(normal);
 assert.equal(value('rTemp'), '10.0');
 assert.equal(value('dTemp'), '30.0');
@@ -54,6 +55,16 @@ assert.equal(value('controlMode'), '通常制御');
 assert.equal(value('remainTime'), '10分 0秒');
 assert.equal(value('fallbackRemain'), '--');
 assert.equal(value('cooldownRemain'), '待機なし');
+assert.equal(value('autoDuctValue'), '室温＋4.0℃');
+assert.equal(value('autoSecondsValue'), '5分');
+assert.equal(value('autoAttemptsValue'), '3回');
+const autoHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[0];
+const settingsHtml = html.split('id="sensorPanel"')[1].split('<nav')[0];
+assert(autoHtml.includes('id="setDur"'));
+for (const id of ['setOn','setOff','setDuct','setIgnSec','setIgnMax']) {
+    assert(!autoHtml.includes('id="' + id + '"'));
+    assert(settingsHtml.includes('id="' + id + '"'));
+}
 
 const roomBad = [...normal];
 roomBad[1] = 'nan'; roomBad[11] = '0'; roomBad[13] = '1'; roomBad[14] = '1800';
@@ -90,6 +101,8 @@ packet(configured);
 assert.equal(value('ignitionAttempts'), '1 / 2回');
 assert.equal(elements.get('setIgnSec').value, '90');
 assert.equal(elements.get('setIgnMax').value, '2');
+assert.equal(value('autoSecondsValue'), '1分 30秒');
+assert.equal(value('autoAttemptsValue'), '2回');
 const stale = [...normal]; stale[10] = '180'; stale[17] = '599';
 packet(stale);
 assert.match(value('espnowStatus'), /途絶/);
@@ -113,6 +126,7 @@ assert.equal(value('remainTime'), '--');
 run('clearLiveStatus()');
 assert.match(value('heaterState'), /不明/);
 assert.match(value('autoState'), /不明/);
+assert.equal(value('autoOnValue'), '--');
 for (const id of ['rTemp', 'dTemp', 'dataAge', 'remainTime', 'controlMode', 'fallbackRemain', 'ignitionAttempts', 'cooldownRemain', 'stopReason']) assert.equal(value(id), '--');
 assert(buttons.every(button => button.disabled));
 
@@ -260,5 +274,19 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     assert.equal(await firstStop, true);
     assert.equal(await repeatedStop, true);
 
+    // Unsaved settings are never silently used by the read-only auto tab.
+    packet(normal);
+    elements.get('setOn').value = '11';
+    documentEvents.get('input')({target: {id: 'setOn'}});
+    assert.equal(value('autoOnValue'), '10.0℃');
+    assert.match(value('autoSettingsNotice'), /未保存/);
+    const writesBeforeUnsaved = writes.length;
+    await run('startAutoMode()');
+    assert.equal(writes.length, writesBeforeUnsaved);
+    const saveDraft = run('saveSettings()');
+    await acknowledge('S,60,11,15,4,300,3');
+    assert.equal(await saveDraft, true);
+    assert.equal(value('autoOnValue'), '11.0℃');
+    assert.equal(run('autoConfigDirty'), false);
     console.log('PASS: sensor/fallback/status parsing, BLE clearing, ACK/ERR and legacy ACK, STOP preemption and GATT serialization, timeout, dirty settings and duration limits.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
