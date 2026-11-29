@@ -492,10 +492,35 @@ void configured_cooldown_boundary() {
     reboot.controller.restoreConservativeCooldown(reboot.now);
     CHECK(reboot.controller.cooldownRemainingSeconds(reboot.now) == 600);
 }
+void startup_down_nonblocking_sequence() {
+    ffheater::StartupDownSequence sequence;
+    sequence.arm(100, 10);
+    CHECK(sequence.remaining() == 10);
+    CHECK(!sequence.ready(2099));
+    for (uint32_t i = 0; i < 10; ++i) {
+        const uint32_t when = 2100 + i * 1000;
+        CHECK(sequence.ready(when));
+        sequence.sent(when);
+        CHECK(sequence.remaining() == 9 - i);
+        CHECK(!sequence.ready(when + 999));
+    }
+    CHECK(!sequence.ready(20000));
+    sequence.arm(20000, 0);
+    CHECK(!sequence.ready(22000));
+    sequence.arm(25000, 3);
+    sequence.cancel();
+    CHECK(!sequence.ready(30000));
+    const uint32_t beforeWrap = std::numeric_limits<uint32_t>::max() - 1000;
+    sequence.arm(beforeWrap, 2);
+    CHECK(sequence.ready(beforeWrap + 2000UL));
+    sequence.sent(static_cast<uint32_t>(beforeWrap + 2000UL));
+    CHECK(sequence.remaining() == 1);
+}
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
+        {"startup DOWN sequence timing, disable, cancel and wrap", startup_down_nonblocking_sequence},
         {"configured cooldown and guarded release", configured_cooldown_and_release},
         {"manual transition and retry countdown", manual_transition_and_retry_countdown},
         {"configured cooldown boundary", configured_cooldown_boundary},

@@ -140,6 +140,7 @@ ButtonPulse buttons[] = {{PIN_ON, "電源ON", 0, false, false}, {PIN_OFF, "電�
 
 Preferences prefs;
 ffheater::Controller controller;
+ffheater::StartupDownSequence startupDown;
 bool persistedCooldown = false;
 
 #ifdef TARGET_ESP32_S3
@@ -183,20 +184,28 @@ void updateLedPattern() {
     }
 }
 
-void triggerButton(ButtonType button) {
+bool triggerButton(ButtonType button) {
+    if (button == BTN_OFF || button == BTN_ON) {
+        // Never overlap a power command with a temperature command.
+        startupDown.cancel();
+        for (const auto temp : {BTN_UP, BTN_DOWN}) {
+            digitalWrite(buttons[temp].pin, LOW);
+            buttons[temp].high = false;
+        }
+    }
     if (button == BTN_OFF) {
-        // A stop also cancels any ON pulse already in progress.
         digitalWrite(PIN_ON, LOW);
         buttons[BTN_ON].high = false;
     }
     auto& pulse = buttons[button];
-    if (pulse.high) return;
+    if (pulse.high) return false;
     digitalWrite(pulse.pin, HIGH);
     pulse.high = true;
     pulse.startedAt = millis();
     pulse.everSent = true;
     startPattern(static_cast<LedPatternType>(button));
     Serial.println(pulse.label);
+    return true;
 }
 
 void updateButtonPulses() {
@@ -243,7 +252,8 @@ bool validSettings(const ffheater::Settings& settings) {
         && settings.ignitionSeconds >= 1 && settings.ignitionSeconds <= ffheater::MAX_IGNITION_SECONDS
         && settings.maxIgnitionAttempts >= 1 && settings.maxIgnitionAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT
         && settings.cooldownSeconds >= ffheater::MIN_COOLDOWN_SECONDS
-        && settings.cooldownSeconds <= ffheater::MAX_COOLDOWN_SECONDS;
+        && settings.cooldownSeconds <= ffheater::MAX_COOLDOWN_SECONDS
+        && settings.startupDownCount <= 30;
 }
 
 void acknowledge(const char* command, bool accepted) {
@@ -318,20 +328,25 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 mergeEffect(ffheater::Command::ON, effect);
             }
         } else if (value == "B,2" || value == "B,3") {
-            triggerButton(value == "B,2" ? BTN_UP : BTN_DOWN);
+            // A deliberate manual adjustment takes over from the startup sequence.
+            const auto button = value == "B,2" ? BTN_UP : BTN_DOWN;
+            accepted = effect == ffheater::Command::NONE && !buttons[BTN_ON].high &&
+                !buttons[BTN_OFF].high && !buttons[BTN_UP].high && !buttons[BTN_DOWN].high;
+            if (accepted) { startupDown.cancel(); accepted = triggerButton(button); }
         } else if (value.startsWith("S,")) {
             ffheater::Settings settings;
-            unsigned long duration = 0, ignitionSeconds = 0, maxAttempts = 0, cooldownSeconds = 0;
+            unsigned long duration = 0, ignitionSeconds = 0, maxAttempts = 0, cooldownSeconds = 0, startupDownCount = 0;
             char extra = 0;
-            const int fields = sscanf(received.text, "S,%lu,%f,%f,%f,%lu,%lu,%lu%c", &duration,
+            const int fields = sscanf(received.text, "S,%lu,%f,%f,%f,%lu,%lu,%lu,%lu%c", &duration,
                 &settings.onTemperature, &settings.offTemperature, &settings.ductRise,
-                &ignitionSeconds, &maxAttempts, &cooldownSeconds, &extra);
+                &ignitionSeconds, &maxAttempts, &cooldownSeconds, &startupDownCount, &extra);
             settings.durationMinutes = duration;
             settings.ignitionSeconds = ignitionSeconds;
             settings.cooldownSeconds = cooldownSeconds;
             if (maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT)
                 settings.maxIgnitionAttempts = static_cast<uint8_t>(maxAttempts);
-            accepted = fields == 7 && maxAttempts >= 1 &&
+            if (startupDownCount <= 30) settings.startupDownCount = static_cast<uint8_t>(startupDownCount);
+            accepted = fields == 8 && startupDownCount <= 30 && maxAttempts >= 1 &&
                 maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT && validSettings(settings);
             if (accepted) {
                 controller.settings = settings;
@@ -343,6 +358,7 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 prefs.putUInt("ignsec", settings.ignitionSeconds);
                 prefs.putUChar("ignmax", settings.maxIgnitionAttempts);
                 prefs.putUInt("coolsec", settings.cooldownSeconds);
+                prefs.putUChar("startdown", settings.startupDownCount);
                 startPattern(PATTERN_SETTING);
             }
         } else accepted = false;
@@ -370,7 +386,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[224];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,20,%lu,%ld,%ld,%ld,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,21,%lu,%ld,%ld,%ld,%u,%u,%u",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -389,7 +405,8 @@ void handleBLENotify(uint32_t now) {
         static_cast<unsigned long>(settings.cooldownSeconds),
         static_cast<long>(controller.ignitionRemainingSeconds(now)),
         outputAgeSeconds(BTN_ON), outputAgeSeconds(BTN_OFF),
-        controller.canReleaseCooldown(now) && !buttons[BTN_ON].high && !buttons[BTN_OFF].high ? 1U : 0U);
+        controller.canReleaseCooldown(now) && !buttons[BTN_ON].high && !buttons[BTN_OFF].high ? 1U : 0U,
+        static_cast<unsigned>(settings.startupDownCount), static_cast<unsigned>(startupDown.remaining()));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -565,6 +582,7 @@ void setup() {
     saved.ignitionSeconds = prefs.getUInt("ignsec", ffheater::DEFAULT_IGNITION_SECONDS);
     saved.maxIgnitionAttempts = prefs.getUChar("ignmax", ffheater::DEFAULT_IGNITION_ATTEMPTS);
     saved.cooldownSeconds = prefs.getUInt("coolsec", ffheater::DEFAULT_COOLDOWN_SECONDS);
+    saved.startupDownCount = prefs.getUChar("startdown", 10);
     if (validSettings(saved)) controller.settings = saved;
     persistedCooldown = prefs.getBool("autooffcool", false);
     if (persistedCooldown) controller.restoreConservativeCooldown(millis());
@@ -631,7 +649,16 @@ void loop() {
     mergeEffect(controller.tick(now), effect);
     // Apply once: a same-iteration OFF always wins over ON.
     if (effect == ffheater::Command::OFF) triggerButton(BTN_OFF);
-    else if (effect == ffheater::Command::ON) triggerButton(BTN_ON);
+    else if (effect == ffheater::Command::ON) {
+        if (triggerButton(BTN_ON)) startupDown.arm(millis(), controller.settings.startupDownCount);
+    }
+    if (controller.state() == ffheater::HeaterState::OFF) startupDown.cancel();
+    const uint32_t downNow = millis();
+    if (effect == ffheater::Command::NONE && startupDown.ready(downNow) &&
+        !buttons[BTN_ON].high && !buttons[BTN_OFF].high &&
+        !buttons[BTN_UP].high && !buttons[BTN_DOWN].high) {
+        if (triggerButton(BTN_DOWN)) startupDown.sent(downNow);
+    }
 
     const bool cooldown = controller.cooldownActive(now);
     if (cooldown != persistedCooldown) {

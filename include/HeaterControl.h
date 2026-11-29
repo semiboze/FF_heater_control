@@ -31,6 +31,29 @@ struct Settings {
     uint32_t ignitionSeconds = DEFAULT_IGNITION_SECONDS;
     uint8_t maxIgnitionAttempts = DEFAULT_IGNITION_ATTEMPTS;
     uint32_t cooldownSeconds = DEFAULT_COOLDOWN_SECONDS;
+    uint8_t startupDownCount = 10;
+};
+
+// Nonblocking startup DOWN sequence, using the same wrap-safe clock as control.
+class StartupDownSequence {
+public:
+    void arm(uint32_t now, uint8_t count) {
+        remaining_ = count;
+        lastAt_ = now;
+        delayMs_ = 2000;
+    }
+    void cancel() { remaining_ = 0; }
+    bool ready(uint32_t now) const { return remaining_ > 0 && now - lastAt_ >= delayMs_; }
+    void sent(uint32_t now) {
+        if (!ready(now)) return;
+        --remaining_;
+        lastAt_ = now;
+        delayMs_ = 1000;
+    }
+    uint8_t remaining() const { return remaining_; }
+private:
+    uint8_t remaining_ = 0;
+    uint32_t lastAt_ = 0, delayMs_ = 2000;
 };
 
 // A failed measurement takes effect immediately. Recovery needs two new packets,

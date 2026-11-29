@@ -118,7 +118,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v22</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v23</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -133,6 +133,7 @@
     <div class="live-row"><span>再点火待機残り</span><strong id="liveCooldown">--</strong></div>
     <div class="live-row"><span>最終ON出力</span><strong id="lastOnOutput">--</strong></div>
     <div class="live-row"><span>最終OFF出力</span><strong id="lastOffOutput">--</strong></div>
+    <div class="live-row"><span>点火時の温度DOWN</span><strong id="liveStartupDown">--</strong></div>
     <button type="button" id="releaseCooldownBtn" class="btn" hidden disabled onclick="releaseCooldown()">再点火待機を解除（冷却完了確認）</button>
     <small id="releaseCooldownNote" hidden>解除には自動停止、両センサー正常、ダクト温度低下が必要です。冷却完了は本体で確認してください。</small>
 </section>
@@ -174,7 +175,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-cooldown-status-v22</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-startup-down-live-graph-v23</small></details>
     </div>
 </section>
 
@@ -219,6 +220,7 @@
             <div><dt>点火確認時間</dt><dd id="autoSecondsValue">--</dd></div>
             <div><dt>最大点火試行回数</dt><dd id="autoAttemptsValue">--</dd></div>
             <div><dt>再点火禁止時間</dt><dd id="autoCooldownValue">--</dd></div>
+            <div><dt>点火時の温度DOWN回数</dt><dd id="autoStartupDownValue">--</dd></div>
         </dl>
         <p class="sensor-note" id="autoSettingsNotice">親機の設定を確認中です。</p>
         <button type="button" class="btn settings-link" data-ble-diagnostics="true" onclick="switchPanel('sensor')">自動運転設定を変更 →</button>
@@ -246,7 +248,10 @@
             <div class="compact-value"><input type="number" id="setIgnMax" min="1" max="5" step="1" value="3"><span>回</span></div>
             <label for="setCooldown">再点火禁止時間</label>
             <div class="compact-value"><input type="number" id="setCooldown" min="60" max="3600" step="1" value="600"><span>秒</span></div>
+            <label for="setStartupDown">点火時の温度DOWN回数</label>
+            <div class="compact-value"><input type="number" id="setStartupDown" min="0" max="30" step="1" value="10"><span>回</span></div>
         </div>
+        <p class="sensor-note">点火後2秒から1秒間隔でDOWN送信。0回で無効。</p>
         <p class="sensor-note">待機時間の変更は次回の停止から適用。600秒未満は出力を切り離したデバッグ用です。</p>
         <p class="sensor-note">確認時間の初期値は300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
         <details class="sensor-note"><summary>点火判定の補足</summary><p>室温が取得できない場合は従来のダクト温度上昇による代替判定を使用します。</p></details>
@@ -344,7 +349,7 @@ setInterval(() => {
 let isSettingsDirty = false;
 let autoConfigDirty = false;
 let appliedAutoSettings = null;
-const AUTO_CONFIG_IDS = ['setOn', 'setOff', 'setDuct', 'setIgnSec', 'setIgnMax', 'setCooldown'];
+const AUTO_CONFIG_IDS = ['setOn', 'setOff', 'setDuct', 'setIgnSec', 'setIgnMax', 'setCooldown', 'setStartupDown'];
 let cooldownReleaseAllowed = false;
 let controlStatusAt = 0;
 function renderAutoSettings() {
@@ -353,9 +358,9 @@ function renderAutoSettings() {
         a[0].toFixed(1) + '℃', a[1].toFixed(1) + '℃',
         '室温＋' + a[2].toFixed(1) + '℃',
         Math.floor(a[3] / 60) + '分' + (a[3] % 60 ? ' ' + a[3] % 60 + '秒' : ''),
-        a[4] + '回', formatSeconds(a[5])
-    ] : ['--', '--', '--', '--', '--', '--'];
-    ['autoOnValue', 'autoOffValue', 'autoDuctValue', 'autoSecondsValue', 'autoAttemptsValue', 'autoCooldownValue']
+        a[4] + '回', formatSeconds(a[5]), a[6] + '回'
+    ] : ['--', '--', '--', '--', '--', '--', '--'];
+    ['autoOnValue', 'autoOffValue', 'autoDuctValue', 'autoSecondsValue', 'autoAttemptsValue', 'autoCooldownValue', 'autoStartupDownValue']
         .forEach((id, i) => { document.getElementById(id).innerText = values[i]; });
     document.getElementById('autoSettingsNotice').innerText = autoConfigDirty
         ? '未保存の変更があります。設定タブで保存してから自動運転を開始してください。'
@@ -364,7 +369,7 @@ function renderAutoSettings() {
 function autoConfigValid(a) {
     return a && a.every(Number.isFinite) && a[0] < a[1] &&
         a[2] >= 0.1 && a[2] <= 30 && Number.isInteger(a[3]) && a[3] >= 1 && a[3] <= 1800 &&
-        Number.isInteger(a[4]) && a[4] >= 1 && a[4] <= 5 && Number.isInteger(a[5]) && a[5] >= 60 && a[5] <= 3600;
+        Number.isInteger(a[4]) && a[4] >= 1 && a[4] <= 5 && Number.isInteger(a[5]) && a[5] >= 60 && a[5] <= 3600 && Number.isInteger(a[6]) && a[6] >= 0 && a[6] <= 30;
 }
 const CHAR_HISTORY_UUID = 'e93c15d4-f791-4bb1-9daf-88ae6f946be1';
 const CHAR_SENSOR_CONFIG_UUID = 'fd0c7757-0e61-45c5-9123-950f6c285c01';
@@ -551,7 +556,8 @@ async function resetSensorSettings() {
 }
 
 let historyCharacteristic = null, historyHandler = null, historyTimer = null, historyTimeout = null;
-let historyIncoming = null, historyPoints = [], historyRequestAt = 0, historyBusy = false;
+let historyIncoming = null, historyPoints = [], historyRequestAt = 0, historySnapshotAt = 0, historyBusy = false;
+let latestGraphPoint = null;
 function historyMessage(text) { document.getElementById('historyStatus').textContent = text; }
 function clearHistoryConnection() {
     if (historyCharacteristic && historyHandler) historyCharacteristic.removeEventListener('characteristicvaluechanged', historyHandler);
@@ -574,7 +580,7 @@ function receiveHistory(event) {
         h.received++;
     }
     if (h.received === count) {
-        clearTimeout(historyTimeout); historyPoints = h.points; historyIncoming = null; historyBusy = false;
+        clearTimeout(historyTimeout); historyPoints = h.points; historySnapshotAt = historyRequestAt; historyIncoming = null; historyBusy = false;
         historyMessage(count ? `${count}件を取得しました。欠測部分は線をつなぎません。` : '履歴はまだありません。');
         drawHistory();
     }
@@ -611,8 +617,24 @@ function historyRanges(points, mode) {
     }
     return {room: [lo, hi], duct: [lo, hi]};
 }
+function graphDisplayPoints(now = Date.now()) {
+    // History is anchored to its own completed request, never a pending one.
+    const points = historyPoints.map(p => ({...p, age: p.age + (now - historySnapshotAt) / 1000}));
+    if (latestGraphPoint) {
+        const liveAge = Math.max(0, (now - latestGraphPoint.at) / 1000);
+        // The firmware's minute sample may contain an older cached measurement.
+        // Do not plot a stale cached sample later than the actual latest reading.
+        return points.filter(p => p.age > liveAge + 1 && p.age <= 3600)
+            .concat(liveAge <= 3600 ? [{age: liveAge, room: latestGraphPoint.room, duct: latestGraphPoint.duct}] : []);
+    }
+    return points.filter(p => p.age <= 3600);
+}
 function drawHistory() {
-    const canvas = document.getElementById('historyChart'), ctx = canvas.getContext('2d');
+    const canvas = document.getElementById('historyChart');
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const displayPoints = graphDisplayPoints();
     const width = Math.max(300, canvas.clientWidth), height = 185, dpr = window.devicePixelRatio || 1;
     canvas.width = width*dpr; canvas.height = height*dpr; ctx.scale(dpr,dpr);
     const left=45, right=width-45, top=42, bottom=height-35;
@@ -621,10 +643,10 @@ function drawHistory() {
     canvas.setAttribute('aria-label', independent ?
         '過去60分の室温とダクト温度のグラフ（別々の温度軸。線の高さで温度差を比較できません）' :
         '過去60分の室温とダクト温度のグラフ（共通温度軸）');
-    const {room, duct} = historyRanges(historyPoints, independent ? 'independent' : 'shared');
+    const {room, duct} = historyRanges(displayPoints, independent ? 'independent' : 'shared');
     for(let i=0;i<=4;i++){const y=bottom-(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillStyle='#1671cf';ctx.textAlign='right';ctx.fillText((room[0]+(room[1]-room[0])*i/4).toFixed(1),left-4,y+4);ctx.fillStyle='#d15036';ctx.textAlign='left';ctx.fillText((duct[0]+(duct[1]-duct[0])*i/4).toFixed(1),right+4,y+4);}
     ctx.fillStyle='#555';ctx.textAlign='center'; for(let i=0;i<=4;i++) ctx.fillText(`${60-i*15}分前`,left+(right-left)*i/4,bottom+20);
-    for(const [key,range,color] of [['room',room,'#1671cf'],['duct',duct,'#d15036']]) {ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();let drawing=false;for(const p of historyPoints){if(p[key]===null){drawing=false;continue;} const age=p.age+(Date.now()-historyRequestAt)/1000;if(age>3600){drawing=false;continue;} const x=right-(right-left)*age/3600, y=bottom-(bottom-top)*(p[key]-range[0])/(range[1]-range[0]);if(drawing)ctx.lineTo(x,y);else ctx.moveTo(x,y);drawing=true;ctx.fillStyle=color;ctx.fillRect(x-2,y-2,4,4);}ctx.stroke();}
+    for(const [key,range,color] of [['room',room,'#1671cf'],['duct',duct,'#d15036']]) {ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();let drawing=false, previousAge=null;for(const p of displayPoints){if(p[key]===null){drawing=false;previousAge=null;continue;} const age=p.age;if(age>3600){drawing=false;continue;} if(previousAge!==null && previousAge-age>150) drawing=false; previousAge=age; const x=right-(right-left)*age/3600, y=bottom-(bottom-top)*(p[key]-range[0])/(range[1]-range[0]);if(drawing)ctx.lineTo(x,y);else ctx.moveTo(x,y);drawing=true;ctx.fillStyle=color;ctx.fillRect(x-2,y-2,4,4);}ctx.stroke();}
 }
 window.addEventListener('resize', drawHistory);
 
@@ -769,7 +791,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v22\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v23\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -796,7 +818,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v22; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v23; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -837,7 +859,7 @@ function clearLiveStatus() {
     ignitionSettingsSupported = false;
     cooldownReleaseAllowed = false;
     controlStatusAt = 0;
-    for (const id of ['liveAuto','liveHeater','liveRetry','liveCooldown','lastOnOutput','lastOffOutput']) document.getElementById(id).innerText = '--';
+    for (const id of ['liveAuto','liveHeater','liveRetry','liveCooldown','lastOnOutput','lastOffOutput','liveStartupDown']) document.getElementById(id).innerText = '--';
     document.getElementById('releaseCooldownBtn').hidden = true;
     document.getElementById('releaseCooldownNote').hidden = true;
     appliedAutoSettings = null;
@@ -845,7 +867,9 @@ function clearLiveStatus() {
     document.getElementById('firmwareCompatibility').innerText = '親機ファームウェア未確認';
     cancelAutoStart();
     sensorLastPacketAtMs = null;
+    latestGraphPoint = null;
     lastAgeReading = null;
+    drawHistory();
     updateLastSampleTime();
     // A write promise from the old connection may never settle. It must not
     // block writes on a new connection, nor replay an old command there.
@@ -1246,6 +1270,9 @@ function handleStatusUpdate(event) {
         updateSensorPreview();
         showSensor('rTemp', 'roomSensorStatus', roomTemp, roomHealthy, communicationLost);
         showSensor('dTemp', 'ductSensorStatus', ductTemp, ductHealthy, communicationLost);
+        latestGraphPoint = dataAge !== null && dataAge < 150 && sensorLastPacketAtMs !== null ?
+            {at: sensorLastPacketAtMs, room: roomHealthy ? roomTemp : null, duct: ductHealthy ? ductTemp : null} : null;
+        if (activePanel !== 'sensor') drawHistory();
         document.getElementById('dataAge').innerText = dataAge === null ? '--' :
             communicationLost ? `${dataAge} (通信途絶)` : dataAge;
         document.getElementById('dataAge').style.color = communicationLost ? 'red' : '#555';
@@ -1265,8 +1292,9 @@ function handleStatusUpdate(event) {
         const ignitionSeconds = readNumber(parts, 18);
         const maxAttempts = readNumber(parts, 19);
         const cooldownSeconds = readNumber(parts, 21);
-        ignitionSettingsSupported = readNumber(parts, 20) === 20 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
-        document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? '親機ファームウェア v20 対応' : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
+        const startupDownCount = readNumber(parts, 26);
+        ignitionSettingsSupported = readNumber(parts, 20) === 21 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? '親機ファームウェア v21 対応' : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
         document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
             '子機から150秒間受信できないため停止', '最大試行回数のON送信後も点火を確認できないため停止',
@@ -1294,7 +1322,10 @@ function handleStatusUpdate(event) {
         releaseBtn.hidden = !ignitionSettingsSupported || !(cooldown > 0);
         releaseBtn.disabled = !cooldownReleaseAllowed;
         document.getElementById('releaseCooldownNote').hidden = releaseBtn.hidden;
-        const reportedConfig = [readNumber(parts, 7), readNumber(parts, 8), readNumber(parts, 9), ignitionSeconds, maxAttempts, cooldownSeconds];
+        const remainingDown = ignitionSettingsSupported ? readNumber(parts, 27) : null;
+        document.getElementById('liveStartupDown').innerText = Number.isInteger(remainingDown) && remainingDown >= 0 ?
+            (remainingDown ? '残り ' + remainingDown + '回' : 'なし') : '--';
+        const reportedConfig = [readNumber(parts, 7), readNumber(parts, 8), readNumber(parts, 9), ignitionSeconds, maxAttempts, cooldownSeconds, startupDownCount];
         appliedAutoSettings = ignitionSettingsSupported && autoConfigValid(reportedConfig) ? reportedConfig : null;
         renderAutoSettings();
         if (!isSettingsDirty) {
@@ -1368,28 +1399,28 @@ async function sendCommand(cmd) {
 
 async function saveSettings(useApplied = false) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        setCommandFeedback('親機ファームウェア v20 の状態を受信してから設定を保存してください。', true);
+        setCommandFeedback('親機ファームウェア v21 の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];
     const values = ids.map(id => String(document.getElementById(id).value));
     const parsed = values.map(value => value.trim() === '' ? NaN : Number(value));
     if (useApplied && (!appliedAutoSettings || autoConfigDirty)) return false;
-    const [dur, onT, offT, ductT, seconds, attempts, cooldownSeconds] = useApplied ? [parsed[0], ...appliedAutoSettings] : parsed;
-    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT < 0.1 || ductT > 30 || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || !Number.isInteger(attempts) || attempts < 1 || attempts > 5 || !Number.isInteger(cooldownSeconds) || cooldownSeconds < 60 || cooldownSeconds > 3600) {
-        setCommandFeedback('設定を確認してください。時間1～71582分、ON温度＜OFF温度、点火温度差0.1～30℃、確認時間1～1800秒、試行1～5回、待機60～3600秒。', true);
+    const [dur, onT, offT, ductT, seconds, attempts, cooldownSeconds, startupDownCount] = useApplied ? [parsed[0], ...appliedAutoSettings] : parsed;
+    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT < 0.1 || ductT > 30 || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || !Number.isInteger(attempts) || attempts < 1 || attempts > 5 || !Number.isInteger(cooldownSeconds) || cooldownSeconds < 60 || cooldownSeconds > 3600 || !Number.isInteger(startupDownCount) || startupDownCount < 0 || startupDownCount > 30) {
+        setCommandFeedback('設定を確認してください。時間1～71582分、ON温度＜OFF温度、点火温度差0.1～30℃、確認時間1～1800秒、試行1～5回、待機60～3600秒、温度DOWN 0～30回。', true);
         return false;
     }
     if (!useApplied && cooldownSeconds < 600 && cooldownSeconds !== appliedAutoSettings[5] &&
         !confirm('600秒未満の再点火待機は出力を切り離したデバッグ用です。実機出力は切り離しましたか？')) return false;
-    if (!await sendCommand(`S,${dur},${onT},${offT},${ductT},${seconds},${attempts},${cooldownSeconds}`)) return false;
+    if (!await sendCommand(`S,${dur},${onT},${offT},${ductT},${seconds},${attempts},${cooldownSeconds},${startupDownCount}`)) return false;
     // 送信中に編集された設定は、次の通知で上書きしない。
     const configUnchanged = AUTO_CONFIG_IDS.every((id, index) => String(document.getElementById(id).value) === values[index + 1]);
     if (!useApplied && configUnchanged) autoConfigDirty = false;
     if (ids.every((id, index) => String(document.getElementById(id).value) === values[index]) && !autoConfigDirty) isSettingsDirty = false;
     if (ignitionSettingsSupported) {
         // The parent's ACK confirms the submitted values. Subsequent R packets refresh the readback.
-        appliedAutoSettings = [onT, offT, ductT, seconds, attempts, cooldownSeconds];
+        appliedAutoSettings = [onT, offT, ductT, seconds, attempts, cooldownSeconds, startupDownCount];
         renderAutoSettings();
     }
     return true;
