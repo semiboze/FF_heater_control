@@ -46,7 +46,21 @@
         .sensor-group h4 { margin: 0 0 5px; font-size: 16px; }
         .sensor-note { font-size: 12px; color: #555; }
         #sensorPanel .card { padding: 12px; }
-        #sensorPanel h3 { margin: 0 0 5px; }
+        #sensorPanel h3 { margin: 0 0 6px; }
+        #sensorPanel > .card { margin-bottom: 10px; }
+        .compact-auto-settings { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; align-items: center; }
+        #sensorPanel .compact-auto-settings label { margin: 0; font-size: 13px; line-height: 1.3; overflow-wrap: anywhere; }
+        .compact-value { display: grid; grid-template-columns: 76px 24px; align-items: center; gap: 4px; font-size: 14px; }
+        #sensorPanel .compact-value input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 5px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+        #sensorPanel .compact-auto-settings + .sensor-note { margin: 6px 0 3px; }
+        #sensorPanel .compact-auto-settings ~ details.sensor-note { margin: 3px 0; }
+        #sensorPanel .compact-auto-settings ~ #firmwareCompatibility { margin: 4px 0; }
+        #sensorPanel .compact-auto-settings ~ .btn { margin-top: 5px; }
+        #sensorPanel .sensor-actions { padding: 4px 0 6px; margin-bottom: 6px; }
+        #sensorPanel .sensor-group { padding-bottom: 6px; margin-bottom: 6px; }
+        @media (max-width: 340px) {
+            .compact-value { grid-template-columns: 64px 20px; gap: 3px; }
+        }
         #sensorPanel .sensor-note { margin: 5px 0 9px; line-height: 1.4; }
         #sensorPanel label { margin-top: 6px; }
         #sensorPanel #sensorSleep { margin-top: 4px; padding: 7px 8px; min-height: 42px; }
@@ -97,7 +111,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v20</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v21</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -140,7 +154,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-auto-settings-layout-v20</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v21261129-auto-settings-layout-v20</small></details>
     </div>
 </section>
 
@@ -198,39 +212,22 @@
 <section id="sensorPanel" hidden aria-label="設定画面">
     <div class="card">
         <h3>自動運転設定</h3>
-    <label>ONトリガー温度 (℃) [天井]:</label>
-    <div class="input-group">
-        <input type="number" step="0.1" id="setOn" value="10.0" oninput="validateTemperatures('on')">
-        <select id="selOn" onchange="if(this.value){document.getElementById('setOn').value=this.value; validateTemperatures('on');}; this.selectedIndex=0;">
-            <option value="" disabled selected>選択...</option>
-        </select>
-    </div>
-    
-    <label>OFFトリガー温度 (℃) [天井]:</label>
-    <div class="input-group">
-        <input type="number" step="0.1" id="setOff" value="15.0" oninput="validateTemperatures('off')">
-        <select id="selOff" onchange="if(this.value){document.getElementById('setOff').value=this.value; validateTemperatures('off');}; this.selectedIndex=0;">
-            <option value="" disabled selected>選択...</option>
-        </select>
-    </div>
-    
-    <label>点火判定温度差（室温＋℃）:</label>
-    <div class="input-group">
-        <input type="number" step="0.1" id="setDuct" min="0.1" max="30" value="4.0">
-        <select id="selDuct" onchange="if(this.value){document.getElementById('setDuct').value=this.value;}; this.selectedIndex=0;">
-            <option value="" disabled selected>選択...</option>
-        </select>
-    </div>
-    
-    <label for="setIgnSec">点火確認時間（秒）:</label>
-    <div class="input-group"><input type="number" id="setIgnSec" min="1" max="1800" step="1" value="300"> 秒</div>
-    <p class="sensor-note">初期値300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
-    <label for="setIgnMax">最大点火試行回数（初回を含む）:</label>
-    <div class="input-group"><input type="number" id="setIgnMax" min="1" max="5" step="1" value="3"> 回</div>
-    <p class="sensor-note">室温が取得できない場合は従来のダクト温度上昇による代替判定を使用します。</p>
-    <p class="sensor-note" id="firmwareCompatibility">親機ファームウェアを確認中</p>
-    <button class="btn" onclick="saveSettings()" style="margin-top:20px; background:#6c757d; box-shadow:0 4px #5a6268;">設定をESP32へ保存</button>
-    
+        <div class="compact-auto-settings">
+            <label for="setOn">ONトリガー温度（天井）</label>
+            <div class="compact-value"><input type="number" step="0.1" id="setOn" value="10.0" oninput="validateTemperatures('on')"><span>℃</span></div>
+            <label for="setOff">OFFトリガー温度（天井）</label>
+            <div class="compact-value"><input type="number" step="0.1" id="setOff" value="15.0" oninput="validateTemperatures('off')"><span>℃</span></div>
+            <label for="setDuct">点火判定温度差（室温＋）</label>
+            <div class="compact-value"><input type="number" step="0.1" id="setDuct" min="0.1" max="30" value="4.0"><span>℃</span></div>
+            <label for="setIgnSec">点火確認時間</label>
+            <div class="compact-value"><input type="number" id="setIgnSec" min="1" max="1800" step="1" value="300"><span>秒</span></div>
+            <label for="setIgnMax">最大点火試行回数（初回含む）</label>
+            <div class="compact-value"><input type="number" id="setIgnMax" min="1" max="5" step="1" value="3"><span>回</span></div>
+        </div>
+        <p class="sensor-note">確認時間の初期値は300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
+        <details class="sensor-note"><summary>点火判定の補足</summary><p>室温が取得できない場合は従来のダクト温度上昇による代替判定を使用します。</p></details>
+        <p class="sensor-note" id="firmwareCompatibility">親機ファームウェアを確認中</p>
+        <button type="button" class="btn" onclick="saveSettings()" style="background:#6c757d; box-shadow:0 4px #5a6268;">設定をESP32へ保存</button>
     </div>
     <div class="card">
         <h3>センサー設定</h3>
@@ -608,7 +605,7 @@ window.addEventListener('resize', drawHistory);
 
 function markAutoSettingsEdited(e) {
     const id = e.target.id;
-    if (AUTO_CONFIG_IDS.includes(id) || ['selOn', 'selOff', 'selDuct'].includes(id)) {
+    if (AUTO_CONFIG_IDS.includes(id)) {
         autoConfigDirty = true;
         isSettingsDirty = true;
         renderAutoSettings();
@@ -647,16 +644,6 @@ window.onload = function() {
     const tMin = document.getElementById('target_min');
     for (let i = 0; i < 60; i++) tMin.add(new Option((i < 10 ? '0' : '') + i + '分', i));
     
-    const selOn = document.getElementById('selOn');
-    const selOff = document.getElementById('selOff');
-    for (let t = 5; t <= 30; t++) {
-        selOn.add(new Option(t + '℃', t));
-        selOff.add(new Option(t + '℃', t));
-    }
-    
-    const selDuct = document.getElementById('selDuct');
-    for (let t = 2; t <= 15; t++) selDuct.add(new Option(t + '℃', t));
-
     updateFromMin(document.getElementById('setDur').value);
 };
 
@@ -756,7 +743,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v20\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v21\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -783,7 +770,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v20; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v21; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
