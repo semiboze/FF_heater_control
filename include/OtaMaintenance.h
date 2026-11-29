@@ -4,6 +4,7 @@
 #include <esp_http_server.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
+#include <lwip/sockets.h>
 #include <atomic>
 #include <cstring>
 
@@ -92,26 +93,54 @@ private:
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         return httpd_resp_sendstr(req, message);
     }
+    // Only the dedicated maintenance AP endpoint is permitted, not the STA IP.
+    static bool maintenanceEndpoint(httpd_req_t* req) {
+        const int fd = httpd_req_to_sockfd(req);
+        sockaddr_in local{}, peer{};
+        socklen_t localLen = sizeof(local), peerLen = sizeof(peer);
+        if (fd < 0 || getsockname(fd, reinterpret_cast<sockaddr*>(&local), &localLen) != 0 ||
+            getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peerLen) != 0 ||
+            local.sin_family != AF_INET || peer.sin_family != AF_INET) return false;
+        const uint32_t source = ntohl(peer.sin_addr.s_addr);
+        return ntohl(local.sin_addr.s_addr) == 0xC0A80401UL &&
+            (source & 0xFFFFFF00UL) == 0xC0A80400UL &&
+            (source & 0xFFUL) > 1 && (source & 0xFFUL) < 255;
+    }
+    static bool localBrowserRequest(httpd_req_t* req) {
+        char host[32]{}, origin[64]{}, intent[16]{};
+        if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+            (std::strcmp(host, "192.168.4.1") != 0 && std::strcmp(host, "192.168.4.1:80") != 0)) return false;
+        // Custom non-secret header forces a CORS preflight from other origins.
+        // No CORS permission or OPTIONS handler is provided.
+        if (httpd_req_get_hdr_value_str(req, "X-OTA-Request", intent, sizeof(intent)) != ESP_OK ||
+            std::strcmp(intent, "parent") != 0) return false;
+        if (httpd_req_get_hdr_value_len(req, "Origin") != 0 &&
+            (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
+             std::strcmp(origin, "http://192.168.4.1") != 0)) return false;
+        return true;
+    }
     static esp_err_t servePage(httpd_req_t* req) {
         auto& self = *static_cast<OtaMaintenance*>(req->user_ctx);
+        if (!maintenanceEndpoint(req))
+            return response(req, "403 Forbidden", "Connect to FF-Heater-OTA first");
         if (self.cancelled_.load() || self.committed_.load())
             return response(req, "503 Service Unavailable", "Maintenance ending");
         static const char page[] = R"HTML(<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FFヒーター親機 OTA</title><style>body{font-family:system-ui,sans-serif;margin:24px;max-width:520px}label{display:block;margin:16px 0}input,button{font:inherit}button{padding:10px 18px}pre{white-space:pre-wrap}</style></head>
 <body><h2>FFヒーター親機 OTA</h2><p>ヒーターの燃焼・冷却ファンが完全に停止していることを確認してください。更新中は電源を切らないでください。</p>
-<label>OTAパスワード（Wi-Fiと同じ）<br><input id="pw" type="password" autocomplete="current-password"></label>
+<p>専用Wi-Fiで認証済みのため、パスワードの再入力は不要です。</p>
 <label>親機の firmware.bin<br><input id="fw" type="file" accept=".bin,application/octet-stream"></label>
 <button id="go">書き込み開始</button><pre id="msg" role="status">準備完了</pre>
 <script>
 const go=document.getElementById('go'),msg=document.getElementById('msg');
 go.onclick=async()=>{
-const fw=document.getElementById('fw').files[0], pw=document.getElementById('pw').value;
-if(!fw || !pw){msg.textContent='ファイルとパスワードを指定してください。';return;}
+const fw=document.getElementById('fw').files[0];
+if(!fw){msg.textContent='親機の firmware.bin を選択してください。';return;}
 if(!confirm('親機用ファームウェアであり、ヒーターが完全に冷却・停止していることを確認しましたか？'))return;
 go.disabled=true;msg.textContent='転送・検証中。電源を切らないでください。';
 try{
-const r=await fetch('/update',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-OTA-Password':pw},body:fw,cache:'no-store'});
+const r=await fetch('/update',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-OTA-Request':'parent'},body:fw,cache:'no-store'});
 msg.textContent=await r.text();if(!r.ok)go.disabled=false;
 }catch(e){msg.textContent='通信が切れました。成功とは限りません。親機の再接続とバージョンを確認してください。';go.disabled=false;}
 };
@@ -124,11 +153,8 @@ msg.textContent=await r.text();if(!r.ok)go.disabled=false;
     }
     static esp_err_t receiveImage(httpd_req_t* req) {
         auto& self = *static_cast<OtaMaintenance*>(req->user_ctx);
-        char password[25]{};
-        if (httpd_req_get_hdr_value_str(req, "X-OTA-Password", password, sizeof(password)) != ESP_OK ||
-            std::strcmp(password, self.password_.c_str()) != 0) {
-            return response(req, "403 Forbidden", "OTA password incorrect");
-        }
+        if (!maintenanceEndpoint(req) || !localBrowserRequest(req))
+            return response(req, "403 Forbidden", "Use the dedicated OTA page on FF-Heater-OTA");
         char type[64]{};
         if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
             std::strcmp(type, "application/octet-stream") != 0) {
