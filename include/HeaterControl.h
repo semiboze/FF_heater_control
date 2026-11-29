@@ -8,8 +8,10 @@ namespace ffheater {
 constexpr uint32_t COMM_TIMEOUT_MS = 150000UL;
 constexpr uint32_t COOLDOWN_MS = 600000UL;
 constexpr uint32_t ROOM_FALLBACK_MS = 1800000UL;
-constexpr uint32_t IGNITION_INTERVAL_MS = 300000UL;
-constexpr uint8_t MAX_IGNITION_ATTEMPTS = 3;
+constexpr uint32_t DEFAULT_IGNITION_SECONDS = 300;
+constexpr uint8_t DEFAULT_IGNITION_ATTEMPTS = 3;
+constexpr uint32_t MAX_IGNITION_SECONDS = 1800;
+constexpr uint8_t IGNITION_ATTEMPTS_LIMIT = 5;
 
 enum class HeaterState : uint8_t { OFF, IGNITING, ON, UNCONFIRMED };
 enum class Command : uint8_t { NONE, ON, OFF };
@@ -22,7 +24,9 @@ struct Settings {
     uint32_t durationMinutes = 60;
     float onTemperature = 10.0f;
     float offTemperature = 15.0f;
-    float ductRise = 5.0f;
+    float ductRise = 4.0f; // Current room-to-duct difference; rise from baseline only in room fallback.
+    uint32_t ignitionSeconds = DEFAULT_IGNITION_SECONDS;
+    uint8_t maxIgnitionAttempts = DEFAULT_IGNITION_ATTEMPTS;
 };
 
 // A failed measurement takes effect immediately. Recovery needs two new packets,
@@ -98,7 +102,13 @@ public:
     }
 
     Command tick(uint32_t now) {
-        if (!active_) return Command::NONE;
+        if (!active_) {
+            // Manual ON can be confirmed without enabling auto or retrying.
+            if (state_ == HeaterState::UNCONFIRMED && roomValid(now) && ductValid(now) &&
+                duct.temperature - room.temperature >= settings.ductRise)
+                state_ = HeaterState::ON;
+            return Command::NONE;
+        }
 
         // Stop decisions always precede ignition and retries, including while
         // OFF or waiting for confirmation. An OFF command is not proof of stop.
@@ -135,22 +145,26 @@ public:
                     baselineValid_ = true;
                     baselineTemperature_ = duct.temperature;
                     baselineStartedAt_ = now;
-                } else if (duct.temperature >= baselineTemperature_ + settings.ductRise) {
+                }
+                // Normal operation compares simultaneous room and duct values.
+                // Preserve the prior baseline-rise method only for room sensor fallback.
+                if ((room.healthy && duct.temperature - room.temperature >= settings.ductRise) ||
+                    (!room.healthy && baselineValid_ && duct.temperature - baselineTemperature_ >= settings.ductRise)) {
                     state_ = HeaterState::ON;
                     return Command::NONE;
                 }
             }
 
-            if (now - lastAttemptAt_ >= IGNITION_INTERVAL_MS) {
-                if (attempts_ < MAX_IGNITION_ATTEMPTS) {
+            if (now - lastAttemptAt_ >= (settings.ignitionSeconds * 1000UL)) {
+                if (attempts_ < settings.maxIgnitionAttempts) {
                     ++attempts_;
                     lastAttemptAt_ = now;
-                    if (attempts_ == MAX_IGNITION_ATTEMPTS && !duct.healthy)
+                    if (attempts_ == settings.maxIgnitionAttempts && !duct.healthy)
                         state_ = HeaterState::UNCONFIRMED;
                     return Command::ON;
                 }
                 if (duct.healthy) {
-                    if (now - baselineStartedAt_ >= IGNITION_INTERVAL_MS)
+                    if (room.healthy || now - baselineStartedAt_ >= (settings.ignitionSeconds * 1000UL))
                         return stop(StopReason::IGNITION_FAILED, now, true);
                 } else {
                     state_ = HeaterState::UNCONFIRMED;

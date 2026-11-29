@@ -91,7 +91,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v18</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v19</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -134,7 +134,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261028-version-label-v18</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-ignition-settings-v19</small></details>
     </div>
 </section>
 
@@ -143,7 +143,7 @@
     <h3>手動リモコン操作</h3>
     <div class="flex" style="margin-bottom: 10px;">
         <button class="btn" onclick="sendCommand('B,0')">電源ON</button>
-        <button class="btn btn-danger" onclick="sendCommand('B,1')">電源OFF</button>
+        <button class="btn btn-danger" onclick="sendCommand('B,1')">電源OFF（自動解除）</button>
     </div>
     <div class="flex">
         <button class="btn" onclick="sendCommand('B,2')">温度↑Up</button>
@@ -186,14 +186,21 @@
         </select>
     </div>
     
-    <label>点火判定温度上昇値 (℃) [ダクト]:</label>
+    <label>点火判定温度差（室温＋℃）:</label>
     <div class="input-group">
-        <input type="number" step="0.1" id="setDuct" value="5.0">
+        <input type="number" step="0.1" id="setDuct" min="0.1" max="30" value="4.0">
         <select id="selDuct" onchange="if(this.value){document.getElementById('setDuct').value=this.value;}; this.selectedIndex=0;">
             <option value="" disabled selected>選択...</option>
         </select>
     </div>
     
+    <label for="setIgnSec">点火確認時間（秒）:</label>
+    <div class="input-group"><input type="number" id="setIgnSec" min="1" max="1800" step="1" value="300"> 秒</div>
+    <p class="sensor-note">初期値300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
+    <label for="setIgnMax">最大点火試行回数（初回を含む）:</label>
+    <div class="input-group"><input type="number" id="setIgnMax" min="1" max="5" step="1" value="3"> 回</div>
+    <p class="sensor-note">室温が取得できない場合は従来のダクト温度上昇による代替判定を使用します。</p>
+    <p class="sensor-note" id="firmwareCompatibility">親機ファームウェアを確認中</p>
     <button class="btn" onclick="saveSettings()" style="margin-top:20px; background:#6c757d; box-shadow:0 4px #5a6268;">設定をESP32へ保存</button>
     
     <div class="flex" style="margin-top:15px;">
@@ -643,6 +650,7 @@ const CHAR_STATUS_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 const CHAR_CMD_UUID = '8c772be5-e0d0-4251-bb5c-1f6874eb7310';
 let bleDevice, cmdCharacteristic;
 let pendingCommand = null;
+let ignitionSettingsSupported = false;
 let gattWriteQueue = Promise.resolve();
 let autoStartSequence = 0;
 const COMMAND_RESPONSE_TIMEOUT_MS = 5000;
@@ -694,7 +702,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v18\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v19\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -721,7 +729,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v18; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v19; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -759,6 +767,8 @@ function setControlsEnabled(enabled) {
 }
 
 function clearLiveStatus() {
+    ignitionSettingsSupported = false;
+    document.getElementById('firmwareCompatibility').innerText = '親機ファームウェア未確認';
     cancelAutoStart();
     sensorLastPacketAtMs = null;
     lastAgeReading = null;
@@ -1178,9 +1188,13 @@ function handleStatusUpdate(event) {
         document.getElementById('controlMode').innerText = modes[readNumber(parts, 13)] || '詳細情報なし';
         document.getElementById('fallbackRemain').innerText = formatSeconds(readNumber(parts, 14));
         const attempts = readNumber(parts, 15);
-        document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / 3回` : '--';
+        const ignitionSeconds = readNumber(parts, 18);
+        const maxAttempts = readNumber(parts, 19);
+        ignitionSettingsSupported = readNumber(parts, 20) === 19 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? '親機ファームウェア v19 対応' : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
+        document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
-            '子機から150秒間受信できないため停止', '3回のON送信後も点火を確認できないため停止',
+            '子機から150秒間受信できないため停止', '最大試行回数のON送信後も点火を確認できないため停止',
             '室温を取得できない状態で30分経過したため停止', '室温がOFF設定温度に達したため停止'];
         document.getElementById('stopReason').innerText = stopReasons[readNumber(parts, 16)] || '--';
         const cooldown = readNumber(parts, 17);
@@ -1192,7 +1206,13 @@ function handleStatusUpdate(event) {
                 document.getElementById('setDur').value = duration;
                 updateFromMin(duration);
             }
-            [[7, 'setOn'], [8, 'setOff'], [9, 'setDuct']].forEach(([index, id]) => {
+            if (ignitionSettingsSupported) {
+                document.getElementById('setIgnSec').value = String(ignitionSeconds);
+                document.getElementById('setIgnMax').value = String(maxAttempts);
+                const difference = readNumber(parts, 9);
+                if (difference !== null) document.getElementById('setDuct').value = difference.toFixed(1);
+            }
+            [[7, 'setOn'], [8, 'setOff']].forEach(([index, id]) => {
                 const value = readNumber(parts, index);
                 if (value !== null) document.getElementById(id).value = value.toFixed(1);
             });
@@ -1246,16 +1266,20 @@ async function sendCommand(cmd) {
 }
 
 async function saveSettings() {
-    const ids = ['setDur', 'setOn', 'setOff', 'setDuct'];
-    const values = ids.map(id => document.getElementById(id).value);
-    const [dur, onT, offT, ductT] = values.map(value => value.trim() === '' ? NaN : Number(value));
-    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT <= 0) {
-        setCommandFeedback('設定を確認してください。時間は1～71582分の整数、ON温度はOFF温度未満、点火判定温度上昇値は正の数にしてください。', true);
+    if (!ignitionSettingsSupported) {
+        setCommandFeedback('親機ファームウェア v19 の状態を受信してから設定を保存してください。', true);
         return false;
     }
-    if (!await sendCommand(`S,${dur},${onT},${offT},${ductT}`)) return false;
+    const ids = ['setDur', 'setOn', 'setOff', 'setDuct', 'setIgnSec', 'setIgnMax'];
+    const values = ids.map(id => String(document.getElementById(id).value));
+    const [dur, onT, offT, ductT, seconds, attempts] = values.map(value => value.trim() === '' ? NaN : Number(value));
+    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT < 0.1 || ductT > 30 || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || !Number.isInteger(attempts) || attempts < 1 || attempts > 5) {
+        setCommandFeedback('設定を確認してください。時間1～71582分、ON温度＜OFF温度、点火温度差0.1～30℃、確認時間1～1800秒、試行1～5回。', true);
+        return false;
+    }
+    if (!await sendCommand(`S,${dur},${onT},${offT},${ductT},${seconds},${attempts}`)) return false;
     // 送信中に編集された設定は、次の通知で上書きしない。
-    if (ids.every((id, index) => document.getElementById(id).value === values[index])) isSettingsDirty = false;
+    if (ids.every((id, index) => String(document.getElementById(id).value) === values[index])) isSettingsDirty = false;
     return true;
 }
 </script>

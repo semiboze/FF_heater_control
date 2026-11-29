@@ -237,7 +237,9 @@ bool validSettings(const ffheater::Settings& settings) {
     return settings.durationMinutes > 0 && settings.durationMinutes <= UINT32_MAX / 60000UL
         && std::isfinite(settings.onTemperature) && std::isfinite(settings.offTemperature)
         && settings.onTemperature < settings.offTemperature
-        && std::isfinite(settings.ductRise) && settings.ductRise > 0;
+        && std::isfinite(settings.ductRise) && settings.ductRise >= 0.1f && settings.ductRise <= 30.0f
+        && settings.ignitionSeconds >= 1 && settings.ignitionSeconds <= ffheater::MAX_IGNITION_SECONDS
+        && settings.maxIgnitionAttempts >= 1 && settings.maxIgnitionAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT;
 }
 
 void acknowledge(const char* command, bool accepted) {
@@ -312,18 +314,26 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
             triggerButton(value == "B,2" ? BTN_UP : BTN_DOWN);
         } else if (value.startsWith("S,")) {
             ffheater::Settings settings;
-            unsigned long duration = 0;
+            unsigned long duration = 0, ignitionSeconds = 0, maxAttempts = 0;
             char extra = 0;
-            const int fields = sscanf(received.text, "S,%lu,%f,%f,%f%c", &duration,
-                &settings.onTemperature, &settings.offTemperature, &settings.ductRise, &extra);
+            const int fields = sscanf(received.text, "S,%lu,%f,%f,%f,%lu,%lu%c", &duration,
+                &settings.onTemperature, &settings.offTemperature, &settings.ductRise,
+                &ignitionSeconds, &maxAttempts, &extra);
             settings.durationMinutes = duration;
-            accepted = fields == 4 && validSettings(settings);
+            settings.ignitionSeconds = ignitionSeconds;
+            if (maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT)
+                settings.maxIgnitionAttempts = static_cast<uint8_t>(maxAttempts);
+            accepted = fields == 6 && maxAttempts >= 1 &&
+                maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT && validSettings(settings);
             if (accepted) {
                 controller.settings = settings;
                 prefs.putInt("duration", settings.durationMinutes);
                 prefs.putFloat("ontemp", settings.onTemperature);
                 prefs.putFloat("offtemp", settings.offTemperature);
-                prefs.putFloat("ductthresh", settings.ductRise);
+                // New key: old rise-from-baseline settings must not migrate silently.
+                prefs.putFloat("ductdiff", settings.ductRise);
+                prefs.putUInt("ignsec", settings.ignitionSeconds);
+                prefs.putUChar("ignmax", settings.maxIgnitionAttempts);
                 startPattern(PATTERN_SETTING);
             }
         } else accepted = false;
@@ -347,7 +357,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[224];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,19",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -360,7 +370,9 @@ void handleBLENotify(uint32_t now) {
         static_cast<long>(controller.fallbackRemainingSeconds(now)),
         static_cast<unsigned>(controller.ignitionAttempts()),
         static_cast<unsigned>(controller.stopReason()),
-        static_cast<unsigned long>(controller.cooldownRemainingSeconds(now)));
+        static_cast<unsigned long>(controller.cooldownRemainingSeconds(now)),
+        static_cast<unsigned long>(settings.ignitionSeconds),
+        static_cast<unsigned>(settings.maxIgnitionAttempts));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -532,7 +544,9 @@ void setup() {
     saved.durationMinutes = prefs.getInt("duration", 60);
     saved.onTemperature = prefs.getFloat("ontemp", 10.0);
     saved.offTemperature = prefs.getFloat("offtemp", 15.0);
-    saved.ductRise = prefs.getFloat("ductthresh", 5.0);
+    saved.ductRise = prefs.getFloat("ductdiff", 4.0f);
+    saved.ignitionSeconds = prefs.getUInt("ignsec", ffheater::DEFAULT_IGNITION_SECONDS);
+    saved.maxIgnitionAttempts = prefs.getUChar("ignmax", ffheater::DEFAULT_IGNITION_ATTEMPTS);
     if (validSettings(saved)) controller.settings = saved;
     persistedCooldown = prefs.getBool("autooffcool", false);
     if (persistedCooldown) controller.restoreCooldown(millis());

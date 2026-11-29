@@ -252,13 +252,12 @@ void recovered_duct_gets_fresh_baseline_without_resetting_attempts() {
     CHECK(!rig.controller.ductValid(rig.now));
     CHECK(rig.step(MINUTE, 8, 30) == Command::NONE);
     CHECK(rig.controller.ductValid(rig.now));
-    CHECK(rig.controller.state() != HeaterState::ON);
+    CHECK(rig.controller.state() == HeaterState::ON);
     CHECK(rig.controller.ignitionAttempts() == 3);
-    rig.advance(5 * MINUTE - 1, 8, 30);
+    rig.advance(5 * MINUTE, 8, 30);
     CHECK(rig.controller.active());
     CHECK(rig.count(Command::ON) == 3);
-    CHECK(rig.step(1, 8, 30) == Command::OFF);
-    CHECK(rig.controller.stopReason() == StopReason::IGNITION_FAILED);
+    CHECK(rig.count(Command::OFF) == 0);
 }
 
 void recovered_duct_rise_can_confirm_without_fourth_on() {
@@ -299,7 +298,7 @@ void both_sensor_failures_disable_auto_even_while_already_off() {
 void communication_timeout_occurs_at_exactly_three_minutes() {
     Rig rig;
     CHECK(rig.start() == Command::ON);
-    rig.now += 3 * MINUTE - 1;
+    rig.now += ffheater::COMM_TIMEOUT_MS - 1;
     CHECK(rig.tick() == Command::NONE);
     ++rig.now;
     CHECK(rig.tick() == Command::OFF);
@@ -405,10 +404,48 @@ void ignition_and_communication_deadlines_survive_millis_wrap() {
     CHECK(communication.controller.stopReason() == StopReason::COMM_TIMEOUT);
 }
 
+
+void relative_confirmation_and_manual_on() {
+    Rig rig(8, 20);
+    CHECK(rig.start() == Command::ON);
+    CHECK(rig.step(1, 8, 20) == Command::NONE);
+    CHECK(rig.controller.state() == HeaterState::ON);
+    Rig manual(8, 8);
+    manual.controller.recordManualOn(manual.now);
+    CHECK(!manual.controller.active());
+    CHECK(manual.step(MINUTE, 8, 12) == Command::NONE);
+    CHECK(manual.controller.state() == HeaterState::ON);
+    CHECK(manual.count(Command::ON) == 0);
+}
+void configured_attempt_interval_and_limit() {
+    Rig rig;
+    rig.controller.settings.ignitionSeconds = 30;
+    rig.controller.settings.maxIgnitionAttempts = 2;
+    CHECK(rig.start() == Command::ON);
+    CHECK(rig.step(29999, 8, 8) == Command::NONE);
+    CHECK(rig.step(1, 8, 8) == Command::ON);
+    CHECK(rig.step(29999, 8, 8) == Command::NONE);
+    CHECK(rig.step(1, 8, 8) == Command::OFF);
+    CHECK(!rig.controller.active());
+    CHECK(rig.count(Command::ON) == 2);
+    CHECK(rig.controller.stopReason() == StopReason::IGNITION_FAILED);
+}
+void configurable_difference() {
+    Rig rig;
+    rig.controller.settings.ductRise = 6.0f;
+    CHECK(rig.start() == Command::ON);
+    CHECK(rig.step(1, 8, 13) == Command::NONE);
+    CHECK(rig.controller.state() == HeaterState::IGNITING);
+    CHECK(rig.step(1, 8, 14) == Command::NONE);
+    CHECK(rig.controller.state() == HeaterState::ON);
+}
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
+        {"relative confirmation and manual ON", relative_confirmation_and_manual_on},
+        {"configured retry interval and count", configured_attempt_interval_and_limit},
+        {"configurable temperature difference", configurable_difference},
         {"sensor recovery requires two fresh packets", recovery_requires_two_packets},
         {"loop iterations cannot count as recovery", repeated_ticks_do_not_count_as_sensor_recovery},
         {"missing initial packet blocks auto", no_packet_cannot_start_auto},
@@ -421,11 +458,11 @@ int main() {
         {"room OFF has priority over retry", room_off_precedes_a_due_ignition_retry},
         {"healthy cold duct stops after third plus five minutes", healthy_duct_without_heat_stops_five_minutes_after_third_on},
         {"duct rise confirms ignition", duct_rise_confirms_ignition_and_prevents_retries},
-        {"duct recovery establishes a fresh baseline", recovered_duct_gets_fresh_baseline_without_resetting_attempts},
+        {"recovered duct confirms from room difference", recovered_duct_gets_fresh_baseline_without_resetting_attempts},
         {"recovered duct can confirm without extra ON", recovered_duct_rise_can_confirm_without_fourth_on},
         {"both failures require manual restart", both_sensor_failures_latch_auto_off_until_manual_restart},
         {"both failures disable auto even if already off", both_sensor_failures_disable_auto_even_while_already_off},
-        {"three-minute communication boundary", communication_timeout_occurs_at_exactly_three_minutes},
+        {"150-second communication boundary", communication_timeout_occurs_at_exactly_three_minutes},
         {"queued recovery cannot conceal communication gap", queued_recovery_packets_do_not_hide_an_expired_communication_gap},
         {"queued recovery cannot conceal both sensor failure", queued_recovery_cannot_hide_both_sensor_failure},
         {"manual stop acknowledges a pending fault", explicit_manual_stop_acknowledges_a_pending_fault},

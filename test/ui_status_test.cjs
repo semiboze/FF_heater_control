@@ -35,7 +35,7 @@ const value = id => elements.get(id).innerText;
 const packet = fields => context.handleStatusUpdate({ target: { value: new TextEncoder().encode(fields.join(',')) } });
 const flushWrites = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const acknowledge = async command => { await flushWrites(); packet(['ACK', command]); };
-const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '5', '0', '1', '1', '0', '-1', '1', '0', '0'];
+const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '5', '0', '1', '1', '0', '-1', '1', '0', '0', '300', '3', '19'];
 packet(normal);
 assert.equal(value('rTemp'), '10.0');
 assert.equal(value('dTemp'), '30.0');
@@ -74,6 +74,11 @@ for (const [reason, pattern] of [['6', /30分経過/], ['7', /OFF設定温度/]]
     assert.match(value('stopReason'), pattern);
 }
 
+const configured = [...normal]; configured[18] = '90'; configured[19] = '2';
+packet(configured);
+assert.equal(value('ignitionAttempts'), '1 / 2回');
+assert.equal(elements.get('setIgnSec').value, '90');
+assert.equal(elements.get('setIgnMax').value, '2');
 const stale = [...normal]; stale[10] = '180'; stale[17] = '599';
 packet(stale);
 assert.match(value('espnowStatus'), /途絶/);
@@ -100,7 +105,8 @@ assert.match(value('autoState'), /不明/);
 for (const id of ['rTemp', 'dTemp', 'dataAge', 'remainTime', 'controlMode', 'fallbackRemain', 'ignitionAttempts', 'cooldownRemain', 'stopReason']) assert.equal(value(id), '--');
 assert(buttons.every(button => button.disabled));
 
-for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '5']]) elements.get(id).value = val;
+packet(normal);
+for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'], ['setIgnSec', '300'], ['setIgnMax', '3']]) elements.get(id).value = val;
 (async () => {
     run('isSettingsDirty = true; cmdCharacteristic = null; bleDevice = null;');
     assert.equal(await run('saveSettings()'), false);
@@ -120,35 +126,35 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const acceptedSave = run('saveSettings()');
     assert.equal(run('isSettingsDirty'), true);
     assert.match(value('commandFeedback'), /応答を確認/);
-    await acknowledge('S,60,10,15,5');
+    await acknowledge('S,60,10,15,4,300,3');
     assert.equal(await acceptedSave, true);
     assert.equal(run('isSettingsDirty'), false);
-    assert.equal(writes.at(-1), 'S,60,10,15,5');
+    assert.equal(writes.at(-1), 'S,60,10,15,4,300,3');
     assert.equal(pendingTimers.size, 0);
 
     run('isSettingsDirty = true;');
     const rejectedSave = run('saveSettings()');
     await flushWrites();
-    packet(['ERR', 'S,60,10,15,5']);
+    packet(['ERR', 'S,60,10,15,4,300,3']);
     assert.equal(await rejectedSave, false);
     assert.equal(run('isSettingsDirty'), true);
     assert.match(value('commandFeedback'), /受け付けません/);
 
     const rejectedStart = run('startAutoMode()');
     await flushWrites();
-    packet(['ERR', 'S,60,10,15,5']);
+    packet(['ERR', 'S,60,10,15,4,300,3']);
     await rejectedStart;
     assert.equal(pendingTimers.size, 0, 'Rejected settings must not schedule A,1');
 
     const editedSave = run('saveSettings()');
     elements.get('setOn').value = '11';
-    await acknowledge('S,60,10,15,5');
+    await acknowledge('S,60,10,15,4,300,3');
     assert.equal(await editedSave, true);
     assert.equal(run('isSettingsDirty'), true);
     elements.get('setOn').value = '10';
 
     const legacySave = run('saveSettings()');
-    await acknowledge('60,10,15,5');
+    await acknowledge('60,10,15,4,300,3');
     assert.equal(await legacySave, true);
 
     const waiting = run("sendCommand('A,1')");
@@ -174,13 +180,17 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     assert.equal(await disconnected, false);
     assert.match(value('commandFeedback'), /接続が切れた/);
 
+    packet(normal);
+    elements.get('setDuct').value = '4';
+    elements.get('setIgnSec').value = '300';
+    elements.get('setIgnMax').value = '3';
     elements.get('setDur').value = '71583';
     const beforeInvalid = writes.length;
     assert.equal(await run('saveSettings()'), false);
     assert.equal(writes.length, beforeInvalid);
     elements.get('setDur').value = '71582';
     const maximumDuration = run('saveSettings()');
-    await acknowledge('S,71582,10,15,5');
+    await acknowledge('S,71582,10,15,4,300,3');
     assert.equal(await maximumDuration, true);
 
     elements.get('setDur').value = '60';
@@ -190,7 +200,7 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const manualOff = run("sendCommand('B,1')");
     await interruptedStart;
     assert.equal(run('isSettingsDirty'), true);
-    await acknowledge('S,60,10,15,5');
+    await acknowledge('S,60,10,15,4,300,3');
     assert.equal(run('pendingCommand.command'), 'B,1', 'An old settings ACK must not accept the stop');
     await acknowledge('B,1');
     assert.equal(await manualOff, true);
@@ -206,16 +216,16 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     run('cmdCharacteristic = {writeValue: writeSlowSettings};');
     const inflightStart = run('startAutoMode()');
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,5']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3']);
     const forceStop = run("sendCommand('A,0')");
     await inflightStart;
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,5'], 'STOP must wait for an in-flight GATT write');
-    packet(['ACK', 'S,60,10,15,5']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3'], 'STOP must wait for an in-flight GATT write');
+    packet(['ACK', 'S,60,10,15,4,300,3']);
     assert.equal(run('pendingCommand.command'), 'A,0');
     completeSettingsWrite();
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,5', 'A,0']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3', 'A,0']);
     await acknowledge('A,0');
     assert.equal(await forceStop, true);
     assert.equal(pendingTimers.size, 0);
@@ -225,7 +235,7 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const startBeforeContinuation = run('startAutoMode()');
     await flushWrites();
     const writesBeforeStop = writes.length;
-    packet(['ACK', 'S,60,10,15,5']);
+    packet(['ACK', 'S,60,10,15,4,300,3']);
     const stopBeforeStart = run("sendCommand('B,STOP')");
     await startBeforeContinuation;
     await acknowledge('B,STOP');
