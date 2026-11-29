@@ -118,7 +118,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v27</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v28</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -175,7 +175,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-parent-ota-wifi-auth-v27</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-parent-ota-ipv4-mapped-v28</small></details>
     </div>
 </section>
 
@@ -812,7 +812,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v27\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v28\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -839,7 +839,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v27; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v28; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -1321,7 +1321,7 @@ function handleStatusUpdate(event) {
         const cooldownSeconds = readNumber(parts, 21);
         const startupDownCount = readNumber(parts, 26);
         const firmwareVersion = readNumber(parts, 20);
-        ignitionSettingsSupported = [23, 24, 25].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        ignitionSettingsSupported = [23, 24, 25, 26].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? `親機ファームウェア v${firmwareVersion} 対応` : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
         document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
@@ -1463,7 +1463,7 @@ async function sendCommand(cmd) {
 
 async function saveSettings(useApplied = false) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        setCommandFeedback('対応親機（v23/v24/v25）の状態を受信してから設定を保存してください。', true);
+        setCommandFeedback('対応親機（v23～v26）の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];

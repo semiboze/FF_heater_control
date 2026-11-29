@@ -4,7 +4,7 @@
 #include <esp_http_server.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
-#include <lwip/sockets.h>
+#include "OtaEndpoint.h"
 #include <atomic>
 #include <cstring>
 
@@ -93,18 +93,15 @@ private:
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         return httpd_resp_sendstr(req, message);
     }
-    // Only the dedicated maintenance AP endpoint is permitted, not the STA IP.
+    // ESP-IDF may accept IPv4 clients on an IPv6 listener. Use full
+    // sockaddr_storage buffers and normalize IPv4-mapped IPv6 addresses.
     static bool maintenanceEndpoint(httpd_req_t* req) {
         const int fd = httpd_req_to_sockfd(req);
-        sockaddr_in local{}, peer{};
+        sockaddr_storage local{}, peer{};
         socklen_t localLen = sizeof(local), peerLen = sizeof(peer);
         if (fd < 0 || getsockname(fd, reinterpret_cast<sockaddr*>(&local), &localLen) != 0 ||
-            getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peerLen) != 0 ||
-            local.sin_family != AF_INET || peer.sin_family != AF_INET) return false;
-        const uint32_t source = ntohl(peer.sin_addr.s_addr);
-        return ntohl(local.sin_addr.s_addr) == 0xC0A80401UL &&
-            (source & 0xFFFFFF00UL) == 0xC0A80400UL &&
-            (source & 0xFFUL) > 1 && (source & 0xFFUL) < 255;
+            getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peerLen) != 0) return false;
+        return otaEndpointAllowed(local, localLen, peer, peerLen);
     }
     static bool localBrowserRequest(httpd_req_t* req) {
         char host[32]{}, origin[64]{}, intent[16]{};
