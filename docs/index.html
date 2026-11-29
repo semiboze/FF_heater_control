@@ -118,7 +118,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v24</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v25</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -175,7 +175,7 @@
     <p>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-parent-ota-v24</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261129-parent-ota-offline-v25</small></details>
     </div>
 </section>
 
@@ -261,7 +261,7 @@
     <div class="card">
         <h3>親機ファームウェア更新（OTA）</h3>
         <p id="otaStatus" role="status">親機の状態を確認中</p>
-        <p class="sensor-note">ヒーターの燃焼・冷却ファンが完全に停止してから開始してください。更新中は点火・自動運転開始を禁止します。</p>
+        <p class="sensor-note">子機の通信がなくても更新できます。ヒーターの燃焼・冷却ファンが完全に停止してから開始してください。更新中は点火・自動運転開始を禁止します。</p>
         <button type="button" id="otaStartBtn" class="btn" disabled onclick="startOtaMode()">OTAモードを開始</button>
         <div id="otaConnection" hidden>
             <p>Wi-Fi: <strong>FF-Heater-OTA</strong>（初回USBで設定したパスワード）</p>
@@ -804,7 +804,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v24\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v25\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -831,7 +831,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v24; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v25; visibility=' + document.visibilityState);
 
 
 function cancelAutoStart() {
@@ -1311,8 +1311,8 @@ function handleStatusUpdate(event) {
         const maxAttempts = readNumber(parts, 19);
         const cooldownSeconds = readNumber(parts, 21);
         const startupDownCount = readNumber(parts, 26);
-        ignitionSettingsSupported = readNumber(parts, 20) === 22 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
-        document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? '親機ファームウェア v22 対応' : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
+        ignitionSettingsSupported = readNumber(parts, 20) === 23 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        document.getElementById('firmwareCompatibility').innerText = ignitionSettingsSupported ? '親機ファームウェア v23 対応' : '親機が旧版または未確認です。自動開始・設定保存には親機更新が必要です。';
         document.getElementById('ignitionAttempts').innerText = Number.isInteger(attempts) && attempts >= 0 ? `${attempts} / ${ignitionSettingsSupported ? maxAttempts : 3}回` : '--';
         const stopReasons = ['なし', '手動で停止', '予約時間が終了', '両センサーの温度を取得できないため停止',
             '子機から150秒間受信できないため停止', '最大試行回数のON送信後も点火を確認できないため停止',
@@ -1348,7 +1348,13 @@ function handleStatusUpdate(event) {
         otaReady = otaCode === 1 && readNumber(parts,29) === 1;
         const otaStates = ['初回USB設定が必要（OTA INIT）','通常モード','OTA待機中','OTA転送・検証中','OTA終了・再起動準備中','OTA用パーティションなし'];
         document.getElementById('otaStatus').innerText = otaCode === null ? 'OTA対応親機を確認中' :
-            (otaStates[otaCode] || '不明') + (otaCode === 1 && !otaReady ? '（停止・冷却・センサー通信を確認）' : '');
+            (otaStates[otaCode] || '不明') + (otaCode === 1 && !otaReady ?
+                (parts[3] === '1' ? '（自動運転を停止してください）' :
+                 readNumber(parts,4) !== 0 ? '（ヒーター停止を確認してください）' :
+                 cooldown > 0 ? '（冷却待機中：' + formatSeconds(cooldown) + '）' :
+                 roomHealthy && ductHealthy && ductTemp - roomTemp >= 4 ? '（ダクト温度低下を待っています）' :
+                 '（出力動作・子機設定処理の終了を確認）') :
+                otaReady && (!roomHealthy || !ductHealthy) ? '（子機データなし／不完全：本体の冷却完了を必ず確認）' : '');
         document.getElementById('otaStartBtn').disabled = !otaReady;
         document.getElementById('otaConnection').hidden = !otaActive;
         document.getElementById('otaRemain').innerText = otaActive ? formatSeconds(readNumber(parts,30)) : '--';
@@ -1372,7 +1378,7 @@ function handleStatusUpdate(event) {
 
 async function startOtaMode() {
     if (!otaReady || Date.now() - controlStatusAt > 5000) {
-        setCommandFeedback('停止・冷却完了と最新のセンサー状態を確認してください。', true); return false;
+        setCommandFeedback('停止・冷却完了と最新の親機BLE状態を確認してください。', true); return false;
     }
     if (!confirm('ヒーター本体の燃焼と冷却ファンが完全に停止しましたか？更新中は電源を切らないでください。')) return false;
     cancelAutoStart();
@@ -1445,7 +1451,7 @@ async function sendCommand(cmd) {
 
 async function saveSettings(useApplied = false) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        setCommandFeedback('親機ファームウェア v22 の状態を受信してから設定を保存してください。', true);
+        setCommandFeedback('親機ファームウェア v23 の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];

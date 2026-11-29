@@ -516,7 +516,14 @@ void startup_down_nonblocking_sequence() {
     sequence.sent(static_cast<uint32_t>(beforeWrap + 2000UL));
     CHECK(sequence.remaining() == 1);
 }
-void maintenance_requires_cold_stopped_fresh_sensors() {
+void maintenance_requires_stopped_but_allows_missing_sensors() {
+    Controller offline;
+    CHECK(offline.canEnterMaintenance(0));
+    offline.recordManualOn(0);
+    CHECK(!offline.canEnterMaintenance(0));
+    CHECK(offline.stopByUser(1) == Command::OFF);
+    CHECK(!offline.canEnterMaintenance(600000));
+    CHECK(offline.canEnterMaintenance(600001));
     Rig rig;
     CHECK(rig.controller.canEnterMaintenance(rig.now));
     CHECK(rig.start() == Command::ON);
@@ -528,13 +535,15 @@ void maintenance_requires_cold_stopped_fresh_sensors() {
     rig.step(1, 8, 8);
     CHECK(rig.controller.canEnterMaintenance(rig.now));
     rig.now += 150000;
-    CHECK(!rig.controller.canEnterMaintenance(rig.now));
+    CHECK(rig.controller.canEnterMaintenance(rig.now));
+    Rig partial(8, MISSING);
+    CHECK(partial.controller.canEnterMaintenance(partial.now));
 }
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
-        {"OTA requires cold stopped fresh sensors", maintenance_requires_cold_stopped_fresh_sensors},
+        {"OTA requires stop and cooldown; permits missing sensors", maintenance_requires_stopped_but_allows_missing_sensors},
         {"startup DOWN sequence timing, disable, cancel and wrap", startup_down_nonblocking_sequence},
         {"configured cooldown and guarded release", configured_cooldown_and_release},
         {"manual transition and retry countdown", manual_transition_and_retry_countdown},

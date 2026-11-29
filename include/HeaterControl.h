@@ -145,8 +145,11 @@ public:
         if (cooldownDurationMs_ < COOLDOWN_MS) cooldownDurationMs_ = COOLDOWN_MS;
     }
     bool canEnterMaintenance(uint32_t now) const {
+        // Sensor faults must not prevent maintenance. If both readings are
+        // fresh, retain the hot-duct veto. Physical shutdown is mandatory even
+        // when readings are missing; this predicate cannot prove it.
         return !active_ && state_ == HeaterState::OFF && !cooldownActive(now) &&
-            roomValid(now) && ductValid(now) && duct.temperature - room.temperature < 4.0f;
+            (!roomValid(now) || !ductValid(now) || duct.temperature - room.temperature < 4.0f);
     }
     bool canReleaseCooldown(uint32_t now) const {
         return !active_ && state_ == HeaterState::OFF && cooldownActive(now) &&
