@@ -61,6 +61,9 @@ assert.equal(value('autoAttemptsValue'), '3回');
 const autoHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[0];
 const settingsHtml = html.split('id="sensorPanel"')[1].split('<nav')[0];
 assert(autoHtml.includes('id="setDur"'));
+assert(autoHtml.includes('id="selDur"'));
+for (const id of ['selOn', 'selOff', 'selDuct']) assert(!html.includes(id), 'Removed dropdown: ' + id);
+assert(settingsHtml.includes('class="compact-auto-settings"'));
 for (const id of ['setOn','setOff','setDuct','setIgnSec','setIgnMax']) {
     assert(!autoHtml.includes('id="' + id + '"'));
     assert(settingsHtml.includes('id="' + id + '"'));
