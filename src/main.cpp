@@ -276,7 +276,7 @@ bool outputsIdle() {
 }
 bool canStartOta(uint32_t now) {
     return ota.configured() && ota.supported() && !ota.active() &&
-        controller.canEnterMaintenance(now) && outputsIdle() && !configPending;
+        controller.canEnterMaintenance(now) && outputsIdle();
 }
 void handleCommands(uint32_t now, ffheater::Command& effect) {
     ReceivedCommand received{};
@@ -292,7 +292,13 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
             else if (value == "H,1") beginHistory(now);
             else accepted = false;
         } else if (value == "O,1") {
-            accepted = effect == ffheater::Command::NONE && canStartOta(now) && ota.start(now);
+            accepted = effect == ffheater::Command::NONE && canStartOta(now);
+            if (accepted) {
+                // Do not wait for a sleeping/offline child. A previously sent
+                // SET may already have reached it; require readback after OTA.
+                if (configPending) configFail("OTA_CANCELLED");
+                accepted = ota.start(now);
+            }
         } else if (value == "C,GET" || value == "C,RESET" || value.startsWith("C,SET,")) {
             accepted = nowPeerReady && !configPending;
             if (accepted) {
@@ -406,7 +412,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[224];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,23,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,24,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
