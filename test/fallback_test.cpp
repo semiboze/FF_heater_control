@@ -439,10 +439,66 @@ void configurable_difference() {
     CHECK(rig.step(1, 8, 14) == Command::NONE);
     CHECK(rig.controller.state() == HeaterState::ON);
 }
+void configured_cooldown_and_release() {
+    Rig rig;
+    rig.controller.settings.cooldownSeconds = 90;
+    CHECK(rig.start() == Command::ON);
+    CHECK(rig.controller.stopByUser(rig.now) == Command::OFF);
+    CHECK(rig.controller.cooldownRemainingSeconds(rig.now) == 90);
+    rig.controller.settings.cooldownSeconds = 60;
+    CHECK(rig.controller.cooldownRemainingSeconds(rig.now) == 90);
+    CHECK(rig.controller.releaseCooldown(rig.now));
+    CHECK(!rig.controller.active());
+    CHECK(rig.tick() == Command::NONE);
+    CHECK(rig.start() == Command::ON);
+    CHECK(!rig.controller.releaseCooldown(rig.now));
+    CHECK(rig.controller.stopByUser(rig.now) == Command::OFF);
+    CHECK(rig.controller.cooldownRemainingSeconds(rig.now) == 60);
+    rig.step(1, 8, 20);
+    CHECK(!rig.controller.releaseCooldown(rig.now));
+    rig.step(1, 8, MISSING);
+    CHECK(!rig.controller.releaseCooldown(rig.now));
+}
+void manual_transition_and_retry_countdown() {
+    Rig rig;
+    rig.controller.recordManualOn(rig.now);
+    CHECK(rig.start() == Command::NONE);
+    CHECK(rig.controller.state() == HeaterState::IGNITING);
+    CHECK(rig.controller.ignitionRemainingSeconds(rig.now) == 300);
+    CHECK(rig.step(MINUTE, 8, 8) == Command::NONE);
+    CHECK(rig.controller.ignitionRemainingSeconds(rig.now) == 240);
+    Rig expired;
+    expired.controller.recordManualOn(expired.now);
+    expired.advance(5 * MINUTE, 8, 8);
+    CHECK(expired.start() == Command::ON);
+    CHECK(expired.controller.ignitionAttempts() == 1);
+    Rig running;
+    running.controller.recordManualOn(running.now);
+    running.step(MINUTE, 8, 20);
+    CHECK(running.start() == Command::NONE);
+    CHECK(running.controller.state() == HeaterState::ON);
+}
+void configured_cooldown_boundary() {
+    Rig rig;
+    rig.controller.settings.cooldownSeconds = 90;
+    rig.controller.restoreCooldown(rig.now);
+    CHECK(rig.start() == Command::NONE);
+    CHECK(!rig.controller.releaseCooldown(rig.now));
+    rig.advance(89999, 8, 8);
+    CHECK(rig.count(Command::ON) == 0);
+    CHECK(rig.step(1, 8, 8) == Command::ON);
+    Rig reboot;
+    reboot.controller.settings.cooldownSeconds = 60;
+    reboot.controller.restoreConservativeCooldown(reboot.now);
+    CHECK(reboot.controller.cooldownRemainingSeconds(reboot.now) == 600);
+}
 } // namespace
 
 int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
+        {"configured cooldown and guarded release", configured_cooldown_and_release},
+        {"manual transition and retry countdown", manual_transition_and_retry_countdown},
+        {"configured cooldown boundary", configured_cooldown_boundary},
         {"relative confirmation and manual ON", relative_confirmation_and_manual_on},
         {"configured retry interval and count", configured_attempt_interval_and_limit},
         {"configurable temperature difference", configurable_difference},

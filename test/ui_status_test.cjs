@@ -47,7 +47,7 @@ const value = id => elements.get(id).innerText;
 const packet = fields => context.handleStatusUpdate({ target: { value: new TextEncoder().encode(fields.join(',')) } });
 const flushWrites = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const acknowledge = async command => { await flushWrites(); packet(['ACK', command]); };
-const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '4', '0', '1', '1', '0', '-1', '1', '0', '0', '300', '3', '19'];
+const normal = ['R', '10', '30', '1', '2', '600', '60', '10', '15', '4', '0', '1', '1', '0', '-1', '1', '0', '0', '300', '3', '20', '600', '-1', '0', '-1', '0'];
 packet(normal);
 assert.equal(value('rTemp'), '10.0');
 assert.equal(value('dTemp'), '30.0');
@@ -58,13 +58,26 @@ assert.equal(value('cooldownRemain'), '待機なし');
 assert.equal(value('autoDuctValue'), '室温＋4.0℃');
 assert.equal(value('autoSecondsValue'), '5分');
 assert.equal(value('autoAttemptsValue'), '3回');
+assert.equal(value('autoCooldownValue'), '10分 0秒');
+assert.equal(value('liveHeater'), '運転中(ON)');
+assert.equal(value('liveCooldown'), '待機なし');
+assert.equal(elements.get('releaseCooldownBtn').hidden, true);
+const waitingCooldown = [...normal]; waitingCooldown[2] = '10'; waitingCooldown[3] = '0'; waitingCooldown[4] = '0'; waitingCooldown[17] = '90'; waitingCooldown[25] = '1';
+packet(waitingCooldown);
+assert.equal(value('liveHeater'), '再点火待機中');
+assert.equal(value('liveCooldown'), '1分 30秒');
+assert.equal(elements.get('releaseCooldownBtn').disabled, false);
+const retrying = [...normal]; retrying[4] = '1'; retrying[22] = '45';
+packet(retrying);
+assert.equal(value('liveRetry'), '0分 45秒');
+packet(normal);
 const autoHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[0];
 const settingsHtml = html.split('id="sensorPanel"')[1].split('<nav')[0];
 assert(autoHtml.includes('id="setDur"'));
 assert(autoHtml.includes('id="selDur"'));
 for (const id of ['selOn', 'selOff', 'selDuct']) assert(!html.includes(id), 'Removed dropdown: ' + id);
 assert(settingsHtml.includes('class="compact-auto-settings"'));
-for (const id of ['setOn','setOff','setDuct','setIgnSec','setIgnMax']) {
+for (const id of ['setOn','setOff','setDuct','setIgnSec','setIgnMax','setCooldown']) {
     assert(!autoHtml.includes('id="' + id + '"'));
     assert(settingsHtml.includes('id="' + id + '"'));
 }
@@ -134,7 +147,7 @@ for (const id of ['rTemp', 'dTemp', 'dataAge', 'remainTime', 'controlMode', 'fal
 assert(buttons.every(button => button.disabled));
 
 packet(normal);
-for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'], ['setIgnSec', '300'], ['setIgnMax', '3']]) elements.get(id).value = val;
+for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'], ['setIgnSec', '300'], ['setIgnMax', '3'], ['setCooldown', '600']]) elements.get(id).value = val;
 (async () => {
     run('isSettingsDirty = true; cmdCharacteristic = null; bleDevice = null;');
     assert.equal(await run('saveSettings()'), false);
@@ -154,35 +167,35 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const acceptedSave = run('saveSettings()');
     assert.equal(run('isSettingsDirty'), true);
     assert.match(value('commandFeedback'), /応答を確認/);
-    await acknowledge('S,60,10,15,4,300,3');
+    await acknowledge('S,60,10,15,4,300,3,600');
     assert.equal(await acceptedSave, true);
     assert.equal(run('isSettingsDirty'), false);
-    assert.equal(writes.at(-1), 'S,60,10,15,4,300,3');
+    assert.equal(writes.at(-1), 'S,60,10,15,4,300,3,600');
     assert.equal(pendingTimers.size, 0);
 
     run('isSettingsDirty = true;');
     const rejectedSave = run('saveSettings()');
     await flushWrites();
-    packet(['ERR', 'S,60,10,15,4,300,3']);
+    packet(['ERR', 'S,60,10,15,4,300,3,600']);
     assert.equal(await rejectedSave, false);
     assert.equal(run('isSettingsDirty'), true);
     assert.match(value('commandFeedback'), /受け付けません/);
 
     const rejectedStart = run('startAutoMode()');
     await flushWrites();
-    packet(['ERR', 'S,60,10,15,4,300,3']);
+    packet(['ERR', 'S,60,10,15,4,300,3,600']);
     await rejectedStart;
     assert.equal(pendingTimers.size, 0, 'Rejected settings must not schedule A,1');
 
     const editedSave = run('saveSettings()');
     elements.get('setOn').value = '11';
-    await acknowledge('S,60,10,15,4,300,3');
+    await acknowledge('S,60,10,15,4,300,3,600');
     assert.equal(await editedSave, true);
     assert.equal(run('isSettingsDirty'), true);
     elements.get('setOn').value = '10';
 
     const legacySave = run('saveSettings()');
-    await acknowledge('60,10,15,4,300,3');
+    await acknowledge('60,10,15,4,300,3,600');
     assert.equal(await legacySave, true);
 
     const waiting = run("sendCommand('A,1')");
@@ -218,7 +231,7 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     assert.equal(writes.length, beforeInvalid);
     elements.get('setDur').value = '71582';
     const maximumDuration = run('saveSettings()');
-    await acknowledge('S,71582,10,15,4,300,3');
+    await acknowledge('S,71582,10,15,4,300,3,600');
     assert.equal(await maximumDuration, true);
 
     elements.get('setDur').value = '60';
@@ -228,7 +241,7 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const manualOff = run("sendCommand('B,1')");
     await interruptedStart;
     assert.equal(run('isSettingsDirty'), true);
-    await acknowledge('S,60,10,15,4,300,3');
+    await acknowledge('S,60,10,15,4,300,3,600');
     assert.equal(run('pendingCommand.command'), 'B,1', 'An old settings ACK must not accept the stop');
     await acknowledge('B,1');
     assert.equal(await manualOff, true);
@@ -244,16 +257,16 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     run('cmdCharacteristic = {writeValue: writeSlowSettings};');
     const inflightStart = run('startAutoMode()');
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3,600']);
     const forceStop = run("sendCommand('A,0')");
     await inflightStart;
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3'], 'STOP must wait for an in-flight GATT write');
-    packet(['ACK', 'S,60,10,15,4,300,3']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3,600'], 'STOP must wait for an in-flight GATT write');
+    packet(['ACK', 'S,60,10,15,4,300,3,600']);
     assert.equal(run('pendingCommand.command'), 'A,0');
     completeSettingsWrite();
     await flushWrites();
-    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3', 'A,0']);
+    assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3,600', 'A,0']);
     await acknowledge('A,0');
     assert.equal(await forceStop, true);
     assert.equal(pendingTimers.size, 0);
@@ -263,7 +276,7 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const startBeforeContinuation = run('startAutoMode()');
     await flushWrites();
     const writesBeforeStop = writes.length;
-    packet(['ACK', 'S,60,10,15,4,300,3']);
+    packet(['ACK', 'S,60,10,15,4,300,3,600']);
     const stopBeforeStart = run("sendCommand('B,STOP')");
     await startBeforeContinuation;
     await acknowledge('B,STOP');
@@ -287,9 +300,17 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     await run('startAutoMode()');
     assert.equal(writes.length, writesBeforeUnsaved);
     const saveDraft = run('saveSettings()');
-    await acknowledge('S,60,11,15,4,300,3');
+    await acknowledge('S,60,11,15,4,300,3,600');
     assert.equal(await saveDraft, true);
     assert.equal(value('autoOnValue'), '11.0℃');
     assert.equal(run('autoConfigDirty'), false);
+    packet(waitingCooldown);
+    const release = run('releaseCooldown()');
+    await acknowledge('W,0');
+    assert.equal(await release, true);
+    packet(normal);
+    const beforeReleaseDenied = writes.length;
+    assert.equal(await run('releaseCooldown()'), false);
+    assert.equal(writes.length, beforeReleaseDenied);
     console.log('PASS: sensor/fallback/status parsing, BLE clearing, ACK/ERR and legacy ACK, STOP preemption and GATT serialization, timeout, dirty settings and duration limits.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
