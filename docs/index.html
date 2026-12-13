@@ -120,6 +120,8 @@
         .operation-view-toggle { margin: 8px 0 10px; }
         .operation-view-toggle label { margin: 0 0 4px; }
         #operationHeader { margin-bottom: 8px; }
+        .operation-reason { margin: 8px 0 0; padding: 8px 10px; border-radius: 5px; background: #fff8e1; color: #7a5100; border: 1px solid #ead39a; font-size: 13px; line-height: 1.4; }
+        .operation-reason:empty { display: none; }
     </style>
 </head>
 <body>
@@ -132,7 +134,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v36</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v37</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -200,7 +202,7 @@
     <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261214-cooldown-v36</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261214-operation-diagnostics-v37</small></details>
     </div>
     <div class="card auto-summary" aria-label="現在の自動運転設定">
         <h3>現在の運転設定</h3>
@@ -227,13 +229,14 @@
 <div class="card">
     <h3>手動リモコン操作</h3>
     <div class="flex" style="margin-bottom: 10px;">
-        <button class="btn" onclick="sendCommand('B,0')">電源ON</button>
+        <button id="manualOnBtn" class="btn" aria-describedby="manualOnReason" onclick="sendCommand('B,0')" disabled>電源ON</button>
         <button class="btn btn-danger" onclick="sendCommand('B,1')">OFF（解除）</button>
     </div>
     <div class="flex">
         <button class="btn" onclick="sendCommand('B,2')">温度↑Up</button>
         <button class="btn" onclick="sendCommand('B,3')">温度↓Dn</button>
     </div>
+    <p id="manualOnReason" class="operation-reason" role="status" aria-live="polite"></p>
 </div>
 </section>
 
@@ -249,9 +252,10 @@
     </div>
     <p class="sensor-note" id="autoStartDelayNote">親機が開始予約を保持するため、予約後にBLEが切れても開始します。</p>
     <div class="flex" style="margin-top:15px;">
-        <button id="autoStartBtn" class="btn btn-success" onclick="startAutoMode()" disabled>自動制御を開始</button>
+        <button id="autoStartBtn" class="btn btn-success" aria-describedby="autoStartReason" onclick="startAutoMode()" disabled>自動制御を開始</button>
         <button id="autoReleaseBtn" class="btn" onclick="releaseAutoMode()" disabled>自動を解除</button>
     </div>
+    <p id="autoStartReason" class="operation-reason" role="status" aria-live="polite"></p>
     <p class="sensor-note">「自動を解除」は自動制御だけを解除します。運転中のヒーターは停止しません。停止する場合は手動の「OFF（解除）」を押してください。</p>
 </div>
 </section>
@@ -769,6 +773,7 @@ function markAutoSettingsEdited(e) {
         autoConfigDirty = true;
         isSettingsDirty = true;
         renderAutoSettings();
+        renderAutoRunStatus();
     } else if (['setDur', 'selDur', 'target_hour', 'target_min'].includes(id)) {
         isSettingsDirty = true;
     }
@@ -870,7 +875,11 @@ function updatePeriodicSettingsUI() {
 }
 
 async function startAutoMode() {
-    if (document.getElementById('autoStartBtn').disabled) return;
+    if (document.getElementById('autoStartBtn').disabled) {
+        renderOperationButtonReasons();
+        setCommandFeedback(document.getElementById('autoStartReason').textContent, true);
+        return false;
+    }
     const attempt = ++autoStartSequence;
     const delayMinutes = Number(document.getElementById('autoStartDelay').value);
     if (!Number.isInteger(delayMinutes) || delayMinutes < 0 || delayMinutes > 60) {
@@ -968,6 +977,8 @@ let reconnectTimer = null;
 let reconnectAttempt = 0;
 let autoReconnectWanted = false;
 let devicePickerBusy = false;
+let reportedCooldownSeconds = null;
+let reportedStatus = false;
 
 /* Connection diagnostics: browser-side only; no commands or secrets are recorded. */
 const BLE_DIAG_STORAGE_KEY = 'ffheater-ble-diag-v1';
@@ -1006,7 +1017,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v36\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v37\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -1033,8 +1044,52 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v36; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v37; visibility=' + document.visibilityState);
 
+
+function renderOperationButtonReasons() {
+    const connected = !!cmdCharacteristic && !!bleDevice?.gatt.connected;
+    const fresh = connected && reportedStatus && Date.now() - controlStatusAt <= 5000;
+    let autoReason;
+    if (!connected) autoReason = '自動開始できません：ESP32へBLE接続してください。';
+    else if (otaActive) autoReason = '自動開始できません：親機OTA中です。';
+    else if (sensorOtaState > 0) autoReason = '自動開始できません：子機OTA中で運転禁止です。';
+    else if (!fresh) autoReason = '自動開始できません：親機の最新状態を受信するまで待っています。';
+    else if (autoStartPending) autoReason = '自動開始できません：前の開始処理の応答を待っています。';
+    else if (autoStartScheduled) autoReason = '開始予約中です。「自動を解除」で予約だけを取り消せます。';
+    else if (autoRunning === true) autoReason = '自動開始できません：すでに自動運転中です。';
+    else if (autoRunning !== false) autoReason = '自動開始できません：自動運転の現在状態を確認できていません。';
+    else if (settingsSaving) autoReason = '自動開始できません：設定を保存中です。保存完了までお待ちください。';
+    else if (autoConfigDirty) autoReason = '自動開始できません：設定タブに未保存の変更があります。先にESP32へ保存してください。';
+    else if (!ignitionSettingsSupported || !appliedAutoSettings) autoReason = '自動開始できません：親機設定をまだ確認できていません。設定通知を待ってください。';
+    else if (pendingCommand) autoReason = '自動開始できません：前の操作の応答を待っています。';
+    else if (reportedCooldownSeconds > 0) autoReason = `開始できますが、現在は再点火待機中です（残り ${formatSeconds(reportedCooldownSeconds)}）。`;
+    else autoReason = '自動制御を開始できます。';
+
+    let manualReason;
+    if (!connected) manualReason = '電源ONできません：ESP32へBLE接続してください。';
+    else if (otaActive) manualReason = '電源ONできません：親機OTA中です。';
+    else if (sensorOtaState > 0) manualReason = '電源ONできません：子機OTA中で運転禁止です。';
+    else if (!fresh) manualReason = '電源ONできません：親機の最新状態を受信するまで待っています。';
+    else if (pendingCommand) manualReason = '電源ONできません：前の操作の応答を待っています。';
+    else if (autoRunning === true && reportedCooldownSeconds > 0)
+        manualReason = `電源ONできません：自動運転中の再点火待機中です（残り ${formatSeconds(reportedCooldownSeconds)}）。`;
+    else manualReason = '手動の電源ONを送信できます。';
+
+    const manualButton = document.getElementById('manualOnBtn');
+    if (manualButton) manualButton.disabled = !connected || otaActive || sensorOtaState > 0 || !fresh ||
+        !!pendingCommand || (autoRunning === true && reportedCooldownSeconds > 0);
+
+    for (const [id, buttonId, message] of [
+        ['autoStartReason', 'autoStartBtn', autoReason],
+        ['manualOnReason', 'manualOnBtn', manualReason]
+    ]) {
+        const reason = document.getElementById(id);
+        if (reason) { reason.textContent = message; reason.innerText = message; }
+        const button = document.getElementById(buttonId);
+        if (button) button.title = message;
+    }
+}
 
 function renderAutoRunStatus() {
     const banner = document.getElementById('autoBanner');
@@ -1046,7 +1101,9 @@ function renderAutoRunStatus() {
     button.textContent = autoStartScheduled ? '開始待機中…' : autoRunning === true ? '自動制御中' :
         autoStartPending ? '開始要求中…' : '自動制御を開始';
     const connected = !!cmdCharacteristic && !!bleDevice?.gatt.connected;
-    button.disabled = autoRunning !== false || autoStartPending || autoStartScheduled || !connected;
+    const settingsBlocked = settingsSaving || autoConfigDirty || !ignitionSettingsSupported || !appliedAutoSettings;
+    button.disabled = autoRunning !== false || autoStartPending || autoStartScheduled || !connected ||
+        settingsBlocked || !!pendingCommand;
     const delay = document.getElementById('autoStartDelay');
     if (delay) delay.disabled = !connected || autoRunning !== false || autoStartPending || autoStartScheduled || !autoStartDelaySupported;
     const delayNote = document.getElementById('autoStartDelayNote');
@@ -1056,6 +1113,7 @@ function renderAutoRunStatus() {
         '親機が開始予約を保持するため、予約後にBLEが切れても開始します。';
     const releaseButton = document.getElementById('autoReleaseBtn');
     if (releaseButton) releaseButton.disabled = !(autoRunning === true || autoStartScheduled) || !connected;
+    renderOperationButtonReasons();
 }
 
 function cancelAutoStart() {
@@ -1091,6 +1149,7 @@ function finishPendingCommand(accepted) {
     pendingCommand = null;
     clearTimeout(request.timeout);
     request.resolve(accepted);
+    renderAutoRunStatus();
 }
 
 function setControlsEnabled(enabled) {
@@ -1098,10 +1157,13 @@ function setControlsEnabled(enabled) {
     buttons.forEach(btn => { if (!btn.hasAttribute('data-ble-diagnostics')) btn.disabled = !enabled; });
     document.getElementById('otaStartBtn').disabled = !enabled || !otaReady;
     renderSensorOta(enabled);
+    renderAutoRunStatus();
 }
 
 function clearLiveStatus() {
     autoRunning = null;
+    reportedCooldownSeconds = null;
+    reportedStatus = false;
     autoStartScheduled = false;
     autoStartScheduledRemaining = 0;
     autoStartDelaySupported = false;
@@ -1607,6 +1669,8 @@ function handleStatusUpdate(event) {
         controlStatusAt = Date.now();
         const retry = ignitionSettingsSupported ? readNumber(parts, 22) : null;
         const heater = readNumber(parts, 4);
+        reportedCooldownSeconds = cooldown;
+        reportedStatus = true;
         document.getElementById('liveAuto').innerText = parts[3] === '1' ? '有効' : parts[3] === '0' ? '無効' : '不明';
         document.getElementById('liveHeater').innerText = heater === 0 && cooldown > 0 && showAutoCooldown ? '再点火待機中' : (states[heater] || '不明');
         document.getElementById('liveRetryLabel').innerText = periodicActive ? '点火確認（周期運転では省略）' :
@@ -1660,6 +1724,7 @@ function handleStatusUpdate(event) {
             periodicSettingsSupported ? readNumber(parts, 41) : 0];
         appliedAutoSettings = ignitionSettingsSupported && autoConfigValid(reportedConfig) ? reportedConfig : null;
         renderAutoSettings();
+        renderAutoRunStatus();
         if (!isSettingsDirty) {
             const duration = readNumber(parts, 6);
             if (Number.isInteger(duration) && duration > 0) {
@@ -1759,6 +1824,7 @@ async function sendCommand(cmd, feedback = setCommandFeedback) {
     const response = new Promise(resolve => { request.resolve = resolve; });
     request.response = response;
     pendingCommand = request;
+    renderAutoRunStatus();
     if (!isHistoryRequest && feedback === setCommandFeedback) feedback('ESP32の応答を確認しています。');
     const writeOperation = gattWriteQueue.then(async () => {
         if (pendingCommand !== request) return;
@@ -1792,6 +1858,7 @@ async function saveSettingsFromPanel() {
     const button = document.getElementById('settingsSaveBtn');
     settingsSaving = true;
     button.disabled = true;
+    renderAutoRunStatus();
     const savingMessage = '保存中…';
     setSettingsFeedback(savingMessage);
     try {
@@ -1807,6 +1874,7 @@ async function saveSettingsFromPanel() {
     } finally {
         settingsSaving = false;
         button.disabled = !cmdCharacteristic || !bleDevice?.gatt.connected;
+        renderAutoRunStatus();
     }
 }
 
