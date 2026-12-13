@@ -132,7 +132,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v35</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v36</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -200,7 +200,7 @@
     <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-delay-v35</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261214-cooldown-v36</small></details>
     </div>
     <div class="card auto-summary" aria-label="現在の自動運転設定">
         <h3>現在の運転設定</h3>
@@ -297,7 +297,7 @@
             <label for="setIgnMax">最大点火試行回数（初回含む）</label>
             <div class="compact-value"><input type="number" id="setIgnMax" min="1" max="5" step="1" value="3"><span>回</span></div>
             <label for="setCooldown">再点火禁止時間</label>
-            <div class="compact-value"><input type="number" id="setCooldown" min="60" max="3600" step="1" value="600"><span>秒</span></div>
+            <div class="compact-value"><select id="setCooldown"><option value="600" selected>10分</option></select><span>待機</span></div>
             <label for="setStartupDown">点火時の温度DOWN回数</label>
             <div class="compact-value"><input type="number" id="setStartupDown" min="0" max="30" step="1" value="2"><span>回</span></div>
             <label for="setSensorFallback">センサー異常時の周期運転への自動移行</label>
@@ -305,7 +305,7 @@
         </div>
         <p class="sensor-note">ON指令の1秒後から1秒間隔でDOWN送信。初期値2回、0回で無効。</p>
         <p class="sensor-note">有効時は通信途絶・室温またはダクト温度異常を周期運転へ引き継ぎます。点火失敗・手動停止は移行しません。</p>
-        <p class="sensor-note">待機時間の変更は次回の停止から適用。600秒未満は出力を切り離したデバッグ用です。</p>
+        <p class="sensor-note">再点火禁止時間は0～60分を1分刻みで設定できます。0分は強制待機なしの実機デバッグ用です。冷却状態を確認して使用してください。</p>
         <p class="sensor-note">確認時間の初期値は300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
         <details class="sensor-note"><summary>点火判定の補足</summary><p>室温が取得できない場合は従来のダクト温度上昇による代替判定を使用します。</p></details>
         <p class="sensor-note" id="firmwareCompatibility">親機ファームウェアを確認中</p>
@@ -454,7 +454,7 @@ function renderAutoSettings() {
 function autoConfigValid(a) {
     return a && a.every(Number.isFinite) && a[0] < a[1] &&
         a[2] >= 0.1 && a[2] <= 30 && Number.isInteger(a[3]) && a[3] >= 1 && a[3] <= 1800 &&
-        Number.isInteger(a[4]) && a[4] >= 1 && a[4] <= 5 && Number.isInteger(a[5]) && a[5] >= 60 && a[5] <= 3600 && Number.isInteger(a[6]) && a[6] >= 0 && a[6] <= 30 &&
+        Number.isInteger(a[4]) && a[4] >= 1 && a[4] <= 5 && Number.isInteger(a[5]) && a[5] >= 0 && a[5] <= 3600 && a[5] % 60 === 0 && Number.isInteger(a[6]) && a[6] >= 0 && a[6] <= 30 &&
         (a[7] === 0 || a[7] === 1) && Number.isInteger(a[8]) && a[8] >= 25 && a[8] <= 180 && a[8] % 5 === 0 &&
         Number.isInteger(a[9]) && a[9] >= 15 && a[9] % 5 === 0 && a[8] - a[9] >= 10 && (a[10] === 0 || a[10] === 1);
 }
@@ -782,6 +782,10 @@ window.onload = function() {
 
     const autoStartDelay = document.getElementById('autoStartDelay');
     for (let i = 1; i <= 60; i++) autoStartDelay.add(new Option(i + '分後', i));
+
+    const cooldown = document.getElementById('setCooldown');
+    cooldown.innerHTML = '<option value="0">0分</option>';
+    for (let i = 1; i <= 60; i++) cooldown.add(new Option(i + '分', i * 60));
     
     const tHour = document.getElementById('target_hour');
     for (let i = 0; i < 24; i++) tHour.add(new Option(i + '時', i));
@@ -1002,7 +1006,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v35\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v36\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -1029,7 +1033,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v35; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v36; visibility=' + document.visibilityState);
 
 
 function renderAutoRunStatus() {
@@ -1548,7 +1552,7 @@ function handleStatusUpdate(event) {
         const wireFirmwareVersion = readNumber(parts, 20);
         const compatFirmwareVersion = parts.length >= 43 && Number.isInteger(readNumber(parts, 42)) ? readNumber(parts, 42) : wireFirmwareVersion;
         const firmwareVersion = parts.length >= 44 && Number.isInteger(readNumber(parts, 43)) ? readNumber(parts, 43) : compatFirmwareVersion;
-        ignitionSettingsSupported = Number.isInteger(firmwareVersion) && firmwareVersion >= 23 && firmwareVersion <= 31 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        ignitionSettingsSupported = Number.isInteger(firmwareVersion) && firmwareVersion >= 23 && firmwareVersion <= 31 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 0 && cooldownSeconds <= 3600 && cooldownSeconds % 60 === 0 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         periodicSettingsSupported = firmwareVersion >= 29 && parts.length >= 43 &&
             (readNumber(parts, 35) === 0 || readNumber(parts, 35) === 1) &&
             Number.isInteger(readNumber(parts, 37)) && Number.isInteger(readNumber(parts, 38));
@@ -1626,7 +1630,7 @@ function handleStatusUpdate(event) {
             (remainingDown ? '残り ' + remainingDown + '回' : 'なし') : '--';
         const otaCode = ignitionSettingsSupported ? readNumber(parts,28) : null;
         otaActive = otaCode === 2 || otaCode === 3 || otaCode === 4;
-        sensorOtaState = [27, 28, 29, 30].includes(firmwareVersion) ? readNumber(parts,31) : null;
+        sensorOtaState = [27, 28, 29, 30, 31].includes(firmwareVersion) ? readNumber(parts,31) : null;
         sensorOtaReady = sensorOtaState === 0 && readNumber(parts,32) === 1;
         sensorOtaRelease = sensorOtaState > 0 && readNumber(parts,33) === 1;
         const childVersion = readNumber(parts,34);
@@ -1824,7 +1828,7 @@ async function saveSettings(useApplied = false, feedback = setCommandFeedback) {
             feedback('ONトリガー温度はOFFトリガー温度より低くしてください。', true);
             return false;
         }
-        feedback('設定を確認してください。時間1～71582分、ON温度＜OFF温度、点火温度差0.1～30℃、確認時間1～1800秒、試行1～5回、待機60～3600秒、温度DOWN 0～30回。', true);
+        feedback('設定を確認してください。時間1～71582分、ON温度＜OFF温度、点火温度差0.1～30℃、確認時間1～1800秒、試行1～5回、待機0～3600秒（1分刻み）、温度DOWN 0～30回。', true);
         return false;
     }
     const periodicValid = (operationMode === 0 || operationMode === 1) && Number.isInteger(cycleMinutes) &&
@@ -1839,7 +1843,7 @@ async function saveSettings(useApplied = false, feedback = setCommandFeedback) {
         return false;
     }
     if (!useApplied && cooldownSeconds < 600 && cooldownSeconds !== appliedAutoSettings[5] &&
-        !confirm('600秒未満の再点火待機は出力を切り離したデバッグ用です。実機出力は切り離しましたか？')) return false;
+        !confirm('再点火禁止時間を10分未満に設定します。0分は強制待機なしです。実機の冷却状態を確認したうえで続行しますか？')) return false;
     const legacyCommand = `S,${dur},${onT},${offT},${ductT},${seconds},${attempts},${cooldownSeconds},${startupDownCount}`;
     const command = periodicSettingsSupported ?
         `${legacyCommand},${operationMode},${cycleMinutes},${periodicOnMinutes},${sensorFallback}` : legacyCommand;

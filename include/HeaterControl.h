@@ -15,7 +15,7 @@ constexpr uint8_t STATUS_COMPAT_FIRMWARE_VERSION = 29;
 constexpr uint32_t COMM_TIMEOUT_MS = 150000UL;
 constexpr uint32_t COOLDOWN_MS = 600000UL;
 constexpr uint32_t DEFAULT_COOLDOWN_SECONDS = 600;
-constexpr uint32_t MIN_COOLDOWN_SECONDS = 60;
+constexpr uint32_t MIN_COOLDOWN_SECONDS = 0;
 constexpr uint32_t MAX_COOLDOWN_SECONDS = 3600;
 constexpr uint32_t ROOM_FALLBACK_MS = 1800000UL;
 constexpr uint32_t DEFAULT_IGNITION_SECONDS = 300;
@@ -220,8 +220,13 @@ public:
         cooldownDurationMs_ = settings.cooldownSeconds * 1000UL;
     }
     void restoreConservativeCooldown(uint32_t now) {
+        // Keep the saved setting exact. A zero-minute debug setting must not
+        // be silently changed back to the historical ten-minute floor.
         restoreCooldown(now);
-        if (cooldownDurationMs_ < COOLDOWN_MS) cooldownDurationMs_ = COOLDOWN_MS;
+    }
+    void cancelCooldown() {
+        cooldown_ = false;
+        cooldownDurationMs_ = settings.cooldownSeconds * 1000UL;
     }
     bool canEnterMaintenance(uint32_t now) const {
         // Sensor faults must not prevent maintenance. If both readings are

@@ -437,6 +437,7 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 (fields != 12 || (operationMode <= 1 && sensorFaultPeriodic <= 1)) && validSettings(settings);
             if (accepted) {
                 controller.settings = settings;
+                if (settings.cooldownSeconds == 0) controller.cancelCooldown();
                 prefs.putInt("duration", settings.durationMinutes);
                 prefs.putFloat("ontemp", settings.onTemperature);
                 prefs.putFloat("offtemp", settings.offTemperature);

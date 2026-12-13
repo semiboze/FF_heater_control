@@ -439,7 +439,7 @@ void configurable_difference() {
     CHECK(rig.step(1, 8, 14) == Command::NONE);
     CHECK(rig.controller.state() == HeaterState::ON);
 }
-void configured_cooldown_and_release() {
+void configured_cooldown_and_zero_debug_wait() {
     Rig rig;
     rig.controller.settings.cooldownSeconds = 90;
     CHECK(rig.start() == Command::ON);
@@ -458,6 +458,13 @@ void configured_cooldown_and_release() {
     CHECK(!rig.controller.releaseCooldown(rig.now));
     rig.step(1, 8, MISSING);
     CHECK(!rig.controller.releaseCooldown(rig.now));
+
+    Rig debug;
+    debug.controller.settings.cooldownSeconds = 0;
+    CHECK(debug.start() == Command::ON);
+    CHECK(debug.controller.stopByUser(debug.now) == Command::OFF);
+    CHECK(debug.controller.cooldownRemainingSeconds(debug.now) == 0);
+    CHECK(debug.start() == Command::ON);
 }
 void manual_transition_and_retry_countdown() {
     Rig rig;
@@ -490,7 +497,7 @@ void configured_cooldown_boundary() {
     Rig reboot;
     reboot.controller.settings.cooldownSeconds = 60;
     reboot.controller.restoreConservativeCooldown(reboot.now);
-    CHECK(reboot.controller.cooldownRemainingSeconds(reboot.now) == 600);
+    CHECK(reboot.controller.cooldownRemainingSeconds(reboot.now) == 60);
 }
 void startup_down_nonblocking_sequence() {
     ffheater::StartupDownSequence sequence;
@@ -546,7 +553,7 @@ int main() {
     const struct { const char* name; void (*run)(); } tests[] = {
         {"OTA requires stop and cooldown; permits missing sensors", maintenance_requires_stopped_but_allows_missing_sensors},
         {"startup DOWN sequence timing, disable, cancel and wrap", startup_down_nonblocking_sequence},
-        {"configured cooldown and guarded release", configured_cooldown_and_release},
+        {"configured cooldown and zero-minute debug wait", configured_cooldown_and_zero_debug_wait},
         {"manual transition and retry countdown", manual_transition_and_retry_countdown},
         {"configured cooldown boundary", configured_cooldown_boundary},
         {"relative confirmation and manual ON", relative_confirmation_and_manual_on},
@@ -574,7 +581,7 @@ int main() {
         {"manual stop acknowledges a pending fault", explicit_manual_stop_acknowledges_a_pending_fault},
         {"timer takes priority over ignition retry", timer_stop_precedes_an_ignition_retry},
         {"manual stop cancels ignition", manual_stop_cancels_ignition_and_requires_restart},
-        {"restored cooldown lasts ten minutes", restored_cooldown_blocks_ignition_until_exactly_ten_minutes},
+        {"restored cooldown follows configured value", restored_cooldown_blocks_ignition_until_exactly_ten_minutes},
         {"fallback deadlines survive millis wrap", room_fallback_and_cooldown_survive_millis_wrap},
         {"ignition and communication survive millis wrap", ignition_and_communication_deadlines_survive_millis_wrap},
     };

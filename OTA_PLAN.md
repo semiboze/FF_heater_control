@@ -1,12 +1,13 @@
 # OTA maintenance design and parent implementation (hardware verification pending)
 
-## Current parent release (firmware v31 / HTML v35)
+## Current parent release (firmware v31 / HTML v36)
 
 - Adds temperature-control / sensor-independent periodic operation. Periodic settings are stored in NVS (`opmode`, `cyclemin`, `periodon`, `sensperiod`); automatic sensor-fault migration preserves the existing timer and ON elapsed time.
 - Sends the configurable startup DOWN correction one second after each ON output and then once per second; the v30 migration default is two pulses so a power-reset heater moves from level 3/5 to level 1.
-- HTML v35 uses native select controls for the 5-minute cycle and ON-time choices on both desktop and mobile.
-- HTML v35 separates 状態／操作／設定 tabs; automatic release leaves the current heater output unchanged.
+- HTML v36 uses native select controls for the 5-minute cycle, ON-time choices and 0–60 minute cooldown choices on both desktop and mobile.
+- HTML v36 separates 状態／操作／設定 tabs; automatic release leaves the current heater output unchanged.
 - Automatic start accepts a one-shot delay of 0–60 minutes from the 操作 tab. The parent stores the pending start in RAM, so the scheduled start survives BLE disconnection; manual OFF and automatic release cancel it. The default remains immediate start.
+- Re-ignition prohibition is now configurable from 0–60 minutes in one-minute steps. The historical ten-minute value remains the default and existing NVS value; zero disables the forced wait for attended hardware debugging.
 - Keeps the child firmware, OTA authentication, maintenance interlock, `min_spiffs.csv` partition layout and child-OTA運転禁止 unchanged.
 - The deployed HTML v31 compatibility field remains 28; field 42 remains the v29 compatibility marker for HTML v32, field 43 carries the actual v31 marker for HTML v33 and later, and fields 44–45 report a pending automatic start and its remaining seconds.
 - Build command: `PLATFORMIO_CORE_DIR=<task-local-cache> pio run -e control`. Verify `.pio/build/control/firmware.bin` is no larger than 1966080 bytes before OTA.
