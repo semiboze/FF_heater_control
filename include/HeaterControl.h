@@ -170,6 +170,19 @@ public:
         stopReason_ = StopReason::NONE;
     }
 
+    // Leave the current physical heater state untouched while handing control
+    // back to the user. This is deliberately different from stopByUser().
+    void releaseAuto() {
+        active_ = false;
+        pendingCommStop_ = false;
+        pendingSensorStop_ = false;
+        fallback_ = false;
+        periodicFallback_ = false;
+        periodicInitialWait_ = false;
+        if (state_ == HeaterState::PERIODIC_ON) state_ = HeaterState::ON;
+        stopReason_ = StopReason::NONE;
+    }
+
     Command stopByUser(uint32_t now) { return stop(StopReason::USER, now, true); }
 
     // Reserved for an explicit parent-side safety/alarm input. Safety stops

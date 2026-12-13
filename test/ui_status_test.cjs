@@ -8,7 +8,7 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const elements = new Map();
 const documentEvents = new Map();
 for (const match of html.matchAll(/id="([^"]+)"/g)) {
-    elements.set(match[1], { innerText: '', value: '', style: {}, addEventListener() {} });
+    elements.set(match[1], { innerText: '', value: '', style: {}, addEventListener() {}, setAttribute(name, value) { this[name] = value; } });
 }
 const buttons = Array.from({ length: 2 }, () => ({ disabled: false, hasAttribute: () => false }));
 let timerSequence = 0;
@@ -19,11 +19,12 @@ const intervals = new Map();
 const context = vm.createContext({
     document: {
         getElementById: id => elements.get(id),
+        querySelector: () => ({style: {}}),
         querySelectorAll: () => buttons,
         visibilityState: 'visible',
         addEventListener(type, callback) { documentEvents.set(type, callback); }
     },
-    window: { addEventListener() {} },
+    window: { addEventListener() {}, scrollTo() {} },
     TextEncoder, TextDecoder, Date, console,
     alert: () => { throw new Error('Command feedback must not block the UI'); },
     confirm: () => true,
@@ -91,6 +92,14 @@ assert.equal(elements.get('setSensorFallback').value, '1');
 assert.match(html, /<select id="setCycle"[\s\S]*value="25"[\s\S]*value="180"/);
 assert.match(elements.get('setPeriodicOn').innerHTML, /value="15"/);
 assert.equal(elements.get('periodicFallbackRow').hidden, false);
+run("switchPanel('operation')");
+assert.equal(elements.get('operationHeader').hidden, false);
+assert.equal(elements.get('autoPanel').hidden, false);
+assert.equal(elements.get('manualPanel').hidden, true);
+run("switchOperationView('manual')");
+assert.equal(elements.get('manualPanel').hidden, false);
+assert.equal(elements.get('autoPanel').hidden, true);
+run("switchOperationView('auto'); switchPanel('status')");
 packet(normal);
 const waitingCooldown = [...normal]; waitingCooldown[2] = '10'; waitingCooldown[3] = '0'; waitingCooldown[4] = '0'; waitingCooldown[17] = '90'; waitingCooldown[25] = '1';
 packet(waitingCooldown);
@@ -101,18 +110,24 @@ const retrying = [...normal]; retrying[4] = '1'; retrying[22] = '45';
 packet(retrying);
 assert.equal(value('liveRetry'), '0分 45秒');
 packet(normal);
-const autoHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[0];
+const operationHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[0];
 const settingsHtml = html.split('id="sensorPanel"')[1].split('<nav')[0];
-assert(autoHtml.includes('id="setDur"'));
-assert(autoHtml.includes('id="selDur"'));
-assert(autoHtml.includes('<select id="setCycle"'));
-assert(autoHtml.includes('<select id="setPeriodicOn"'));
-assert(!autoHtml.includes('<input type="number" id="setCycle"'));
-assert(!autoHtml.includes('<input type="number" id="setPeriodicOn"'));
+assert(operationHtml.includes('autoStartBtn'));
+assert(operationHtml.includes('autoReleaseBtn'));
+assert(!operationHtml.includes('id="setDur"'));
+assert(!operationHtml.includes('id="setCycle"'));
+assert(settingsHtml.includes('id="setDur"'));
+assert(settingsHtml.includes('id="selDur"'));
+assert(settingsHtml.includes('<select id="setCycle"'));
+assert(settingsHtml.includes('<select id="setPeriodicOn"'));
+assert(!settingsHtml.includes('<input type="number" id="setCycle"'));
+assert(!settingsHtml.includes('<input type="number" id="setPeriodicOn"'));
+assert(html.includes('id="operationTab"'));
+assert(!html.includes('id="manualTab"'));
+assert(!html.includes('id="autoTab"'));
 for (const id of ['selOn', 'selOff', 'selDuct']) assert(!html.includes(id), 'Removed dropdown: ' + id);
 assert(settingsHtml.includes('class="compact-auto-settings"'));
 for (const id of ['setOn','setOff','setDuct','setIgnSec','setIgnMax','setCooldown','setStartupDown']) {
-    assert(!autoHtml.includes('id="' + id + '"'));
     assert(settingsHtml.includes('id="' + id + '"'));
 }
 
@@ -199,6 +214,10 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     context.writeSuccess = async bytes => writes.push(new TextDecoder().decode(bytes));
     run('cmdCharacteristic = {writeValue: writeSuccess};');
     packet(periodicStatus);
+    const released = run('releaseAutoMode()');
+    await acknowledge('A,2');
+    assert.equal(await released, true);
+    assert.equal(writes.at(-1), 'A,2');
     for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'],
         ['setIgnSec', '300'], ['setIgnMax', '3'], ['setCooldown', '600'], ['setStartupDown', '10'],
         ['setMode', '1'], ['setCycle', '60'], ['setPeriodicOn', '20'], ['setSensorFallback', '1']])

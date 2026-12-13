@@ -89,6 +89,25 @@ void manual_stop_does_not_restart_cycle() {
     CHECK(controller.stopReason() == StopReason::USER);
 }
 
+void auto_release_keeps_current_heater_state() {
+    Controller controller;
+    controller.settings.operationMode = OperationMode::PERIODIC;
+    controller.startAuto(0);
+    CHECK(controller.tick(0) == Command::ON);
+    controller.releaseAuto();
+    CHECK(!controller.active());
+    CHECK(controller.state() == HeaterState::ON);
+    CHECK(controller.tick(30 * MINUTE) == Command::NONE);
+
+    Controller waiting;
+    waiting.settings.operationMode = OperationMode::PERIODIC;
+    waiting.startAuto(0);
+    waiting.releaseAuto();
+    CHECK(!waiting.active());
+    CHECK(waiting.state() == HeaterState::OFF);
+    CHECK(waiting.tick(30 * MINUTE) == Command::NONE);
+}
+
 void sensor_failure_migrates_and_keeps_elapsed_on_time() {
     Controller controller;
     controller.settings.sensorFaultPeriodic = true;
@@ -203,6 +222,7 @@ int main() {
         {"periodic operation without sensor packets", periodic_runs_without_sensor_packets},
         {"periodic bounds and cooldown priority", bounds_and_cooling_wait_are_enforced},
         {"manual stop does not restart cycle", manual_stop_does_not_restart_cycle},
+        {"auto release keeps current heater state", auto_release_keeps_current_heater_state},
         {"sensor migration carries elapsed ON time", sensor_failure_migrates_and_keeps_elapsed_on_time},
         {"sensor migration turns off after ON limit", migration_turns_off_immediately_after_on_limit},
         {"disabled migration preserves temperature control", disabled_migration_preserves_temperature_safety},

@@ -113,9 +113,17 @@
         .mode-toggle button { flex: 1; min-height: 44px; padding: 8px 5px; border: 1px solid #aaa; border-radius: 6px; background: #f2f2f2; color: #333; font-size: 15px; cursor: pointer; touch-action: manipulation; }
         .mode-toggle button[aria-pressed="true"] { background: #007bff; color: #fff; border-color: #007bff; font-weight: bold; }
         .mode-toggle button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .periodic-settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; align-items: center; }
+        .periodic-settings-grid label { margin-top: 0; }
+        .periodic-settings-grid select { min-width: 0; width: 100%; }
+        .periodic-off-note { grid-column: 1 / -1; margin: 1px 0 0; }
+        .operation-view-toggle { margin: 8px 0 10px; }
+        .operation-view-toggle label { margin: 0 0 4px; }
+        #operationHeader { margin-bottom: 8px; }
     </style>
 </head>
 <body>
+<section id="operationHeader" hidden aria-label="操作画面の接続・現在状態">
 <p id="autoBanner" role="status">自動運転状態：未確認</p>
 
 <div class="flex" style="gap:10px;">
@@ -124,7 +132,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v33</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v34</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -143,7 +151,16 @@
     <div class="live-row"><span>点火時の温度DOWN</span><strong id="liveStartupDown">--</strong></div>
 </section>
 
-<!-- Common graph is visible in 状態 / 手動 / 自動, but not センサー設定. -->
+<div class="operation-view-toggle">
+    <label>自動／手動操作</label>
+    <div class="mode-toggle" role="group" aria-label="自動／手動操作切替">
+        <button type="button" id="operationManualBtn" aria-pressed="false" onclick="switchOperationView('manual')">手動</button>
+        <button type="button" id="operationAutoBtn" aria-pressed="true" onclick="switchOperationView('auto')">自動</button>
+    </div>
+</div>
+</section>
+
+<!-- The graph is intentionally shown only in 状態. -->
 <section id="sharedHistory" class="card" aria-label="共通の温度グラフ">
 <section aria-label="温度履歴">
         <h3 class="history-heading"><span>過去60分の温度</span><span id="lastSampleTime" class="history-sample-time">最終取得 --</span></h3>
@@ -183,83 +200,10 @@
     <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-periodic-v33</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-layout-v34</small></details>
     </div>
-</section>
-
-<section id="manualPanel" hidden aria-label="手動操作画面">
-<div class="card">
-    <h3>手動リモコン操作</h3>
-    <div class="flex" style="margin-bottom: 10px;">
-        <button class="btn" onclick="sendCommand('B,0')">電源ON</button>
-        <button class="btn btn-danger" onclick="sendCommand('B,1')">電源OFF（自動解除）</button>
-    </div>
-    <div class="flex">
-        <button class="btn" onclick="sendCommand('B,2')">温度↑Up</button>
-        <button class="btn" onclick="sendCommand('B,3')">温度↓Dn</button>
-    </div>
-</div>
-</section>
-
-<section id="autoPanel" hidden aria-label="自動制御画面">
-<div class="card">
-    <h3>自動運転</h3>
-
-    <label>運転方式:</label>
-    <input type="hidden" id="setMode" value="0">
-    <div class="mode-toggle" role="group" aria-label="運転方式">
-        <button type="button" id="setModeTempBtn" aria-pressed="true" onclick="setOperationMode(0)">温度制御</button>
-        <button type="button" id="setModePeriodicBtn" aria-pressed="false" onclick="setOperationMode(1)">周期運転</button>
-    </div>
-
-    <div id="periodicSettings" hidden>
-        <label for="setCycle">サイクル時間 (分):</label>
-        <select id="setCycle" onchange="updatePeriodicSettingsUI()">
-            <option value="25">25</option><option value="30" selected>30</option><option value="35">35</option>
-            <option value="40">40</option><option value="45">45</option><option value="50">50</option>
-            <option value="55">55</option><option value="60">60</option><option value="65">65</option>
-            <option value="70">70</option><option value="75">75</option><option value="80">80</option>
-            <option value="85">85</option><option value="90">90</option><option value="95">95</option>
-            <option value="100">100</option><option value="105">105</option><option value="110">110</option>
-            <option value="115">115</option><option value="120">120</option><option value="125">125</option>
-            <option value="130">130</option><option value="135">135</option><option value="140">140</option>
-            <option value="145">145</option><option value="150">150</option><option value="155">155</option>
-            <option value="160">160</option><option value="165">165</option><option value="170">170</option>
-            <option value="175">175</option><option value="180">180</option>
-        </select> 分
-        <label for="setPeriodicOn">稼働時間 (分):</label>
-        <select id="setPeriodicOn" onchange="updatePeriodicSettingsUI()">
-            <option value="15" selected>15</option><option value="20">20</option><option value="25">25</option>
-            <option value="30">30</option><option value="35">35</option><option value="40">40</option>
-            <option value="45">45</option><option value="50">50</option><option value="55">55</option>
-            <option value="60">60</option><option value="65">65</option><option value="70">70</option>
-            <option value="75">75</option><option value="80">80</option><option value="85">85</option>
-            <option value="90">90</option><option value="95">95</option><option value="100">100</option>
-            <option value="105">105</option><option value="110">110</option><option value="115">115</option>
-            <option value="120">120</option><option value="125">125</option><option value="130">130</option>
-            <option value="135">135</option><option value="140">140</option><option value="145">145</option>
-            <option value="150">150</option><option value="155">155</option><option value="160">160</option>
-            <option value="165">165</option><option value="170">170</option>
-        </select> 分
-        <p class="sensor-note">停止時間（自動計算）: <strong id="periodicOffValue">15分</strong>（最低10分）</p>
-    </div>
-    
-    <label>タイマー時間 (分):</label>
-    <div class="input-group">
-        <input type="number" id="setDur" value="60" oninput="updateFromMin(this.value)"> 分
-        <select id="selDur" onchange="if(this.value){document.getElementById('setDur').value=this.value; updateFromMin(this.value);}; this.selectedIndex=0;">
-            <option value="" disabled selected>選択...</option>
-        </select>
-    </div>
-    
-    <label>終了時刻指定:</label>
-    <div class="input-group">
-        <select id="target_hour" onchange="updateFromTime()"></select> 時
-        <select id="target_min" onchange="updateFromTime()"></select> 分
-    </div>
-    
-    <div class="auto-summary" aria-label="現在の自動運転設定">
-        <h4>現在の自動運転設定</h4>
+    <div class="card auto-summary" aria-label="現在の自動運転設定">
+        <h3>現在の運転設定</h3>
         <dl>
             <div><dt>運転方式</dt><dd id="autoModeValue">--</dd></div>
             <div><dt>周期時間</dt><dd id="autoCycleValue">--</dd></div>
@@ -275,18 +219,65 @@
             <div><dt>センサー異常時の周期移行</dt><dd id="autoSensorFallbackValue">--</dd></div>
         </dl>
         <p class="sensor-note" id="autoSettingsNotice">親機の設定を確認中です。</p>
-        <button type="button" class="btn settings-link" data-ble-diagnostics="true" onclick="switchPanel('sensor')">自動運転設定を変更 →</button>
+        <button type="button" class="btn settings-link" data-ble-diagnostics="true" onclick="switchPanel('sensor')">設定を変更 →</button>
     </div>
+</section>
 
+<section id="manualPanel" hidden aria-label="手動操作画面">
+<div class="card">
+    <h3>手動リモコン操作</h3>
+    <div class="flex" style="margin-bottom: 10px;">
+        <button class="btn" onclick="sendCommand('B,0')">電源ON</button>
+        <button class="btn btn-danger" onclick="sendCommand('B,1')">OFF（解除）</button>
+    </div>
+    <div class="flex">
+        <button class="btn" onclick="sendCommand('B,2')">温度↑Up</button>
+        <button class="btn" onclick="sendCommand('B,3')">温度↓Dn</button>
+    </div>
+</div>
+</section>
+
+<section id="autoPanel" hidden aria-label="自動操作画面">
+<div class="card">
+    <h3>自動運転操作</h3>
+    <p class="sensor-note">自動運転の方式・タイマー・温度条件は「設定」タブで変更します。</p>
     <div class="flex" style="margin-top:15px;">
         <button id="autoStartBtn" class="btn btn-success" onclick="startAutoMode()" disabled>自動制御を開始</button>
-        <button class="btn btn-danger" onclick="sendCommand('A,0')">強制停止</button>
+        <button id="autoReleaseBtn" class="btn" onclick="releaseAutoMode()" disabled>自動を解除</button>
     </div>
+    <p class="sensor-note">「自動を解除」は自動制御だけを解除します。運転中のヒーターは停止しません。停止する場合は手動の「OFF（解除）」を押してください。</p>
 </div>
 </section>
 <section id="sensorPanel" hidden aria-label="設定画面">
     <div class="card">
         <h3>自動運転設定</h3>
+        <label>運転方式</label>
+        <input type="hidden" id="setMode" value="0">
+        <div class="mode-toggle" role="group" aria-label="運転方式">
+            <button type="button" id="setModeTempBtn" aria-pressed="true" onclick="setOperationMode(0)">温度制御</button>
+            <button type="button" id="setModePeriodicBtn" aria-pressed="false" onclick="setOperationMode(1)">周期運転</button>
+        </div>
+        <div id="periodicSettings" class="periodic-settings-grid" hidden>
+            <label for="setCycle">サイクル時間 (分)</label>
+            <select id="setCycle" onchange="updatePeriodicSettingsUI()">
+                <option value="25">25</option><option value="30" selected>30</option><option value="35">35</option><option value="40">40</option><option value="45">45</option><option value="50">50</option><option value="55">55</option><option value="60">60</option><option value="65">65</option><option value="70">70</option><option value="75">75</option><option value="80">80</option><option value="85">85</option><option value="90">90</option><option value="95">95</option><option value="100">100</option><option value="105">105</option><option value="110">110</option><option value="115">115</option><option value="120">120</option><option value="125">125</option><option value="130">130</option><option value="135">135</option><option value="140">140</option><option value="145">145</option><option value="150">150</option><option value="155">155</option><option value="160">160</option><option value="165">165</option><option value="170">170</option><option value="175">175</option><option value="180">180</option>
+            </select>
+            <label for="setPeriodicOn">稼働時間 (分)</label>
+            <select id="setPeriodicOn" onchange="updatePeriodicSettingsUI()">
+                <option value="15" selected>15</option><option value="20">20</option><option value="25">25</option><option value="30">30</option><option value="35">35</option><option value="40">40</option><option value="45">45</option><option value="50">50</option><option value="55">55</option><option value="60">60</option><option value="65">65</option><option value="70">70</option><option value="75">75</option><option value="80">80</option><option value="85">85</option><option value="90">90</option><option value="95">95</option><option value="100">100</option><option value="105">105</option><option value="110">110</option><option value="115">115</option><option value="120">120</option><option value="125">125</option><option value="130">130</option><option value="135">135</option><option value="140">140</option><option value="145">145</option><option value="150">150</option><option value="155">155</option><option value="160">160</option><option value="165">165</option><option value="170">170</option>
+            </select>
+            <p class="sensor-note periodic-off-note">停止時間（自動計算）: <strong id="periodicOffValue">15分</strong>（最低10分）</p>
+        </div>
+        <label>タイマー時間 (分)</label>
+        <div class="input-group">
+            <input type="number" id="setDur" value="60" oninput="updateFromMin(this.value)"> 分
+            <select id="selDur" onchange="if(this.value){document.getElementById('setDur').value=this.value; updateFromMin(this.value);}; this.selectedIndex=0;"><option value="" disabled selected>選択...</option></select>
+        </div>
+        <label>終了時刻指定</label>
+        <div class="input-group">
+            <select id="target_hour" onchange="updateFromTime()"></select> 時
+            <select id="target_min" onchange="updateFromTime()"></select> 分
+        </div>
         <div class="compact-auto-settings">
             <label for="setOn">ONトリガー温度（天井）</label>
             <div class="compact-value"><input type="number" step="0.1" id="setOn" value="10.0"><span>℃</span></div>
@@ -395,8 +386,7 @@
 </section>
 <nav class="bottom-tabs" aria-label="画面切り替え">
     <button type="button" id="statusTab" aria-selected="true" onclick="switchPanel('status')">状態</button>
-    <button type="button" id="manualTab" aria-selected="false" onclick="switchPanel('manual')">手動</button>
-    <button type="button" id="autoTab" aria-selected="false" onclick="switchPanel('auto')">自動</button>
+    <button type="button" id="operationTab" aria-selected="false" onclick="switchPanel('operation')">操作</button>
     <button type="button" id="sensorTab" aria-selected="false" onclick="switchPanel('sensor')">設定</button>
 </nav>
 
@@ -470,6 +460,7 @@ let sensorLive = {room: null, duct: null, age: null};
 let heaterStopped = false;
 let lastSensorRequestType = null;
 let activePanel = 'status';
+let operationView = 'auto';
 
 // Lock configuration actions while the previous sensor request is in progress.
 // Keep readback and actual SET completion clearly distinguishable.
@@ -594,17 +585,33 @@ if (window.visualViewport) {
     window.visualViewport.addEventListener('scroll', alignBottomTabs);
 }
 
+function updateOperationView() {
+    const showManual = operationView === 'manual';
+    document.getElementById('manualPanel').hidden = activePanel !== 'operation' || !showManual;
+    document.getElementById('autoPanel').hidden = activePanel !== 'operation' || showManual;
+    document.getElementById('operationManualBtn').setAttribute('aria-pressed', String(showManual));
+    document.getElementById('operationAutoBtn').setAttribute('aria-pressed', String(!showManual));
+}
+
+function switchOperationView(view) {
+    if (!['manual', 'auto'].includes(view)) return;
+    operationView = view;
+    updateOperationView();
+    window.scrollTo(0, 0);
+}
+
 function switchPanel(panel) {
-    activePanel = ['status', 'manual', 'auto', 'sensor'].includes(panel) ? panel : 'status';
-    for (const [name, id] of [['status', 'statusPanel'], ['manual', 'manualPanel'],
-                              ['auto', 'autoPanel'], ['sensor', 'sensorPanel']]) {
-        document.getElementById(id).hidden = activePanel !== name;
-        document.getElementById(name === 'sensor' ? 'sensorTab' : name + 'Tab')
-            .setAttribute('aria-selected', String(activePanel === name));
-    }
-    document.getElementById('sharedHistory').hidden = activePanel === 'sensor';
-    // Recalculate canvas size when returning from the graph-free settings tab.
-    if (activePanel !== 'sensor') drawHistory();
+    activePanel = ['status', 'operation', 'sensor'].includes(panel) ? panel : 'status';
+    document.getElementById('statusPanel').hidden = activePanel !== 'status';
+    document.getElementById('operationHeader').hidden = activePanel !== 'operation';
+    document.getElementById('sensorPanel').hidden = activePanel !== 'sensor';
+    document.getElementById('statusTab').setAttribute('aria-selected', String(activePanel === 'status'));
+    document.getElementById('operationTab').setAttribute('aria-selected', String(activePanel === 'operation'));
+    document.getElementById('sensorTab').setAttribute('aria-selected', String(activePanel === 'sensor'));
+    updateOperationView();
+    document.getElementById('sharedHistory').hidden = activePanel !== 'status';
+    // Recalculate canvas size only when returning to the graph-bearing status tab.
+    if (activePanel === 'status') drawHistory();
     // Avoid a redundant auto-GET on each visit: that could block Save.
     if (activePanel === 'sensor' && cmdCharacteristic && !sensorRequestPending &&
         !sensorDirty && !sensorApplied) readSensorSettings();
@@ -883,6 +890,15 @@ async function startAutoMode() {
     }, COMMAND_RESPONSE_TIMEOUT_MS);
 }
 
+async function releaseAutoMode() {
+    if (autoRunning !== true) {
+        setCommandFeedback('自動運転は実行中ではありません。', true);
+        return false;
+    }
+    if (!confirm('自動制御だけを解除します。運転中のヒーターは停止しません。')) return false;
+    return await sendCommand('A,2');
+}
+
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 const CHAR_STATUS_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 const CHAR_CMD_UUID = '8c772be5-e0d0-4251-bb5c-1f6874eb7310';
@@ -944,7 +960,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v33\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v34\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -971,7 +987,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v33; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v34; visibility=' + document.visibilityState);
 
 
 function renderAutoRunStatus() {
@@ -983,6 +999,8 @@ function renderAutoRunStatus() {
     button.textContent = autoRunning === true ? '自動制御中' :
         autoStartPending ? '開始要求中…' : '自動制御を開始';
     button.disabled = autoRunning !== false || autoStartPending || !cmdCharacteristic || !bleDevice?.gatt.connected;
+    const releaseButton = document.getElementById('autoReleaseBtn');
+    if (releaseButton) releaseButton.disabled = autoRunning !== true || !cmdCharacteristic || !bleDevice?.gatt.connected;
 }
 
 function cancelAutoStart() {
@@ -1460,7 +1478,7 @@ function handleStatusUpdate(event) {
         showSensor('dTemp', 'ductSensorStatus', ductTemp, ductHealthy, communicationLost);
         latestGraphPoint = dataAge !== null && dataAge < 150 && sensorLastPacketAtMs !== null ?
             {at: sensorLastPacketAtMs, room: roomHealthy ? roomTemp : null, duct: ductHealthy ? ductTemp : null} : null;
-        if (activePanel !== 'sensor') drawHistory();
+        if (activePanel === 'status') drawHistory();
         document.getElementById('dataAge').innerText = dataAge === null ? '--' :
             communicationLost ? `${dataAge} (通信途絶)` : dataAge;
         document.getElementById('dataAge').style.color = communicationLost ? 'red' : '#555';

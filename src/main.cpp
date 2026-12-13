@@ -383,6 +383,10 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 controller.startAuto(now);
                 startPattern(PATTERN_AUTO);
             }
+        } else if (value == "A,2") {
+            // Release automatic control without changing the current output.
+            controller.releaseAuto();
+            startPattern(PATTERN_SETTING);
         } else if (value == "B,0") {
             if (effect == ffheater::Command::OFF || buttons[BTN_OFF].high ||
                 (controller.active() && controller.cooldownActive(now))) accepted = false;
