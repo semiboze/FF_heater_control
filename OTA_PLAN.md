@@ -1,10 +1,12 @@
 # OTA maintenance design and parent implementation (hardware verification pending)
 
-## Current parent release (firmware v29 / HTML v32)
+## Current parent release (firmware v30 / HTML v33)
 
 - Adds temperature-control / sensor-independent periodic operation. Periodic settings are stored in NVS (`opmode`, `cyclemin`, `periodon`, `sensperiod`); automatic sensor-fault migration preserves the existing timer and ON elapsed time.
+- Sends the configurable startup DOWN correction one second after each ON output and then once per second; the v30 migration default is two pulses so a power-reset heater moves from level 3/5 to level 1.
+- HTML v33 uses native select controls for the 5-minute cycle and ON-time choices on both desktop and mobile.
 - Keeps the child firmware, OTA authentication, maintenance interlock, `min_spiffs.csv` partition layout and child-OTA運転禁止 unchanged.
-- The deployed HTML v31 compatibility field remains 28; the actual v29 marker is appended to new status frames so old HTML can continue temperature-control operation while HTML v32 enables periodic settings.
+- The deployed HTML v31 compatibility field remains 28; field 42 remains the v29 compatibility marker for HTML v32, and field 43 carries the actual v30 marker for HTML v33 and later.
 - Build command: `PLATFORMIO_CORE_DIR=<task-local-cache> pio run -e control`. Verify `.pio/build/control/firmware.bin` is no larger than 1966080 bytes before OTA.
 - Hardware verification for this release is pending; see `docs/SPECIFICATION_LEDGER.md`.
 

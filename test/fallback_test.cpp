@@ -496,9 +496,9 @@ void startup_down_nonblocking_sequence() {
     ffheater::StartupDownSequence sequence;
     sequence.arm(100, 10);
     CHECK(sequence.remaining() == 10);
-    CHECK(!sequence.ready(2099));
+    CHECK(!sequence.ready(1099));
     for (uint32_t i = 0; i < 10; ++i) {
-        const uint32_t when = 2100 + i * 1000;
+        const uint32_t when = 1100 + i * 1000;
         CHECK(sequence.ready(when));
         sequence.sent(when);
         CHECK(sequence.remaining() == 9 - i);
@@ -510,10 +510,11 @@ void startup_down_nonblocking_sequence() {
     sequence.arm(25000, 3);
     sequence.cancel();
     CHECK(!sequence.ready(30000));
-    const uint32_t beforeWrap = std::numeric_limits<uint32_t>::max() - 1000;
+    const uint32_t beforeWrap = std::numeric_limits<uint32_t>::max() - 500;
     sequence.arm(beforeWrap, 2);
-    CHECK(sequence.ready(static_cast<uint32_t>(beforeWrap + 2000UL)));
-    sequence.sent(static_cast<uint32_t>(beforeWrap + 2000UL));
+    CHECK(!sequence.ready(static_cast<uint32_t>(beforeWrap + 999UL)));
+    CHECK(sequence.ready(static_cast<uint32_t>(beforeWrap + 1000UL)));
+    sequence.sent(static_cast<uint32_t>(beforeWrap + 1000UL));
     CHECK(sequence.remaining() == 1);
 }
 void maintenance_requires_stopped_but_allows_missing_sensors() {

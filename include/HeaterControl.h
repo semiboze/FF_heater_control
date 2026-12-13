@@ -5,10 +5,13 @@
 
 namespace ffheater {
 
-constexpr uint8_t FIRMWARE_VERSION = 29;
+constexpr uint8_t FIRMWARE_VERSION = 30;
 // Field 20 is consumed by deployed HTML v31. Keep it within the known
 // compatibility range and append the actual firmware version to new R frames.
 constexpr uint8_t STATUS_COMPAT_VERSION = 28;
+// Field 42 is consumed by deployed HTML v32. Keep it at the previous release
+// while field 43 carries the actual firmware version for HTML v33 and later.
+constexpr uint8_t STATUS_COMPAT_FIRMWARE_VERSION = 29;
 constexpr uint32_t COMM_TIMEOUT_MS = 150000UL;
 constexpr uint32_t COOLDOWN_MS = 600000UL;
 constexpr uint32_t DEFAULT_COOLDOWN_SECONDS = 600;
@@ -26,6 +29,7 @@ constexpr uint32_t MIN_PERIODIC_ON_MINUTES = 15;
 constexpr uint32_t MIN_PERIODIC_OFF_MINUTES = 10;
 constexpr uint32_t DEFAULT_PERIODIC_CYCLE_MINUTES = 30;
 constexpr uint32_t DEFAULT_PERIODIC_ON_MINUTES = 15;
+constexpr uint8_t DEFAULT_STARTUP_DOWN_COUNT = 2;
 
 enum class HeaterState : uint8_t { OFF, IGNITING, ON, UNCONFIRMED, PERIODIC_ON };
 enum class Command : uint8_t { NONE, ON, OFF };
@@ -47,7 +51,7 @@ struct Settings {
     uint32_t ignitionSeconds = DEFAULT_IGNITION_SECONDS;
     uint8_t maxIgnitionAttempts = DEFAULT_IGNITION_ATTEMPTS;
     uint32_t cooldownSeconds = DEFAULT_COOLDOWN_SECONDS;
-    uint8_t startupDownCount = 10;
+    uint8_t startupDownCount = DEFAULT_STARTUP_DOWN_COUNT;
 };
 
 inline bool validPeriodicSettings(const Settings& settings) {
@@ -68,7 +72,7 @@ public:
     void arm(uint32_t now, uint8_t count) {
         remaining_ = count;
         lastAt_ = now;
-        delayMs_ = 2000;
+        delayMs_ = 1000;
     }
     void cancel() { remaining_ = 0; }
     bool ready(uint32_t now) const { return remaining_ > 0 && now - lastAt_ >= delayMs_; }
@@ -81,7 +85,7 @@ public:
     uint8_t remaining() const { return remaining_; }
 private:
     uint8_t remaining_ = 0;
-    uint32_t lastAt_ = 0, delayMs_ = 2000;
+    uint32_t lastAt_ = 0, delayMs_ = 1000;
 };
 
 // A failed measurement takes effect immediately. Recovery needs two new packets,

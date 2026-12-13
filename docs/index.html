@@ -124,7 +124,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v32</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v33</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -183,7 +183,7 @@
     <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-periodic-v32</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-periodic-v33</small></details>
     </div>
 </section>
 
@@ -214,9 +214,33 @@
 
     <div id="periodicSettings" hidden>
         <label for="setCycle">サイクル時間 (分):</label>
-        <input type="number" id="setCycle" min="25" max="180" step="5" value="30" oninput="updatePeriodicSettingsUI()"> 分
+        <select id="setCycle" onchange="updatePeriodicSettingsUI()">
+            <option value="25">25</option><option value="30" selected>30</option><option value="35">35</option>
+            <option value="40">40</option><option value="45">45</option><option value="50">50</option>
+            <option value="55">55</option><option value="60">60</option><option value="65">65</option>
+            <option value="70">70</option><option value="75">75</option><option value="80">80</option>
+            <option value="85">85</option><option value="90">90</option><option value="95">95</option>
+            <option value="100">100</option><option value="105">105</option><option value="110">110</option>
+            <option value="115">115</option><option value="120">120</option><option value="125">125</option>
+            <option value="130">130</option><option value="135">135</option><option value="140">140</option>
+            <option value="145">145</option><option value="150">150</option><option value="155">155</option>
+            <option value="160">160</option><option value="165">165</option><option value="170">170</option>
+            <option value="175">175</option><option value="180">180</option>
+        </select> 分
         <label for="setPeriodicOn">稼働時間 (分):</label>
-        <input type="number" id="setPeriodicOn" min="15" max="20" step="5" value="15" oninput="updatePeriodicSettingsUI()"> 分
+        <select id="setPeriodicOn" onchange="updatePeriodicSettingsUI()">
+            <option value="15" selected>15</option><option value="20">20</option><option value="25">25</option>
+            <option value="30">30</option><option value="35">35</option><option value="40">40</option>
+            <option value="45">45</option><option value="50">50</option><option value="55">55</option>
+            <option value="60">60</option><option value="65">65</option><option value="70">70</option>
+            <option value="75">75</option><option value="80">80</option><option value="85">85</option>
+            <option value="90">90</option><option value="95">95</option><option value="100">100</option>
+            <option value="105">105</option><option value="110">110</option><option value="115">115</option>
+            <option value="120">120</option><option value="125">125</option><option value="130">130</option>
+            <option value="135">135</option><option value="140">140</option><option value="145">145</option>
+            <option value="150">150</option><option value="155">155</option><option value="160">160</option>
+            <option value="165">165</option><option value="170">170</option>
+        </select> 分
         <p class="sensor-note">停止時間（自動計算）: <strong id="periodicOffValue">15分</strong>（最低10分）</p>
     </div>
     
@@ -277,11 +301,11 @@
             <label for="setCooldown">再点火禁止時間</label>
             <div class="compact-value"><input type="number" id="setCooldown" min="60" max="3600" step="1" value="600"><span>秒</span></div>
             <label for="setStartupDown">点火時の温度DOWN回数</label>
-            <div class="compact-value"><input type="number" id="setStartupDown" min="0" max="30" step="1" value="10"><span>回</span></div>
+            <div class="compact-value"><input type="number" id="setStartupDown" min="0" max="30" step="1" value="2"><span>回</span></div>
             <label for="setSensorFallback">センサー異常時の周期運転への自動移行</label>
             <div class="compact-value"><select id="setSensorFallback"><option value="0" selected>無効</option><option value="1">有効</option></select></div>
         </div>
-        <p class="sensor-note">点火後2秒から1秒間隔でDOWN送信。0回で無効。</p>
+        <p class="sensor-note">ON指令の1秒後から1秒間隔でDOWN送信。初期値2回、0回で無効。</p>
         <p class="sensor-note">有効時は通信途絶・室温またはダクト温度異常を周期運転へ引き継ぎます。点火失敗・手動停止は移行しません。</p>
         <p class="sensor-note">待機時間の変更は次回の停止から適用。600秒未満は出力を切り離したデバッグ用です。</p>
         <p class="sensor-note">確認時間の初期値は300秒（5分）。短時間の設定は実機出力を切り離したデバッグ用です。</p>
@@ -795,6 +819,20 @@ function setOperationMode(mode) {
     markAutoSettingsEdited({target: field});
 }
 
+function updatePeriodicOnOptions() {
+    const cycle = document.getElementById('setCycle');
+    const on = document.getElementById('setPeriodicOn');
+    if (!cycle || !on) return;
+    const cycleMinutes = Number(cycle.value);
+    const maxOn = Number.isFinite(cycleMinutes) ? Math.max(15, cycleMinutes - 10) : 15;
+    const current = String(on.value || '15');
+    const values = [];
+    for (let minutes = 15; minutes <= maxOn; minutes += 5) values.push(minutes);
+    on.innerHTML = values.map(minutes => `<option value="${minutes}">${minutes}</option>`).join('');
+    const currentValue = Number(current);
+    on.value = values.includes(currentValue) ? current : String(values[values.length - 1] || '');
+}
+
 function updatePeriodicSettingsUI() {
     const mode = document.getElementById('setMode');
     const cycle = document.getElementById('setCycle');
@@ -802,10 +840,9 @@ function updatePeriodicSettingsUI() {
     const panel = document.getElementById('periodicSettings');
     if (!mode || !cycle || !on || !panel) return;
     const cycleMinutes = Number(cycle.value);
+    updatePeriodicOnOptions();
     const onMinutes = Number(on.value);
     panel.hidden = mode.value !== '1';
-    const maxOn = Number.isFinite(cycleMinutes) ? Math.max(15, cycleMinutes - 10) : 15;
-    on.max = String(maxOn);
     const off = cycleMinutes - onMinutes;
     document.getElementById('periodicOffValue').innerText = Number.isFinite(off) && off >= 0 ? off + '分' : '--';
     updateModeToggle();
@@ -907,7 +944,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v32\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v33\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -934,7 +971,7 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v32; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v33; visibility=' + document.visibilityState);
 
 
 function renderAutoRunStatus() {
@@ -1440,8 +1477,9 @@ function handleStatusUpdate(event) {
         const cooldownSeconds = readNumber(parts, 21);
         const startupDownCount = readNumber(parts, 26);
         const wireFirmwareVersion = readNumber(parts, 20);
-        const firmwareVersion = parts.length >= 43 && Number.isInteger(readNumber(parts, 42)) ? readNumber(parts, 42) : wireFirmwareVersion;
-        ignitionSettingsSupported = [23, 24, 25, 26, 27, 28, 29].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        const compatFirmwareVersion = parts.length >= 43 && Number.isInteger(readNumber(parts, 42)) ? readNumber(parts, 42) : wireFirmwareVersion;
+        const firmwareVersion = parts.length >= 44 && Number.isInteger(readNumber(parts, 43)) ? readNumber(parts, 43) : compatFirmwareVersion;
+        ignitionSettingsSupported = [23, 24, 25, 26, 27, 28, 29, 30].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         periodicSettingsSupported = firmwareVersion >= 29 && parts.length >= 43 &&
             (readNumber(parts, 35) === 0 || readNumber(parts, 35) === 1) &&
             Number.isInteger(readNumber(parts, 37)) && Number.isInteger(readNumber(parts, 38));
@@ -1508,7 +1546,7 @@ function handleStatusUpdate(event) {
             (remainingDown ? '残り ' + remainingDown + '回' : 'なし') : '--';
         const otaCode = ignitionSettingsSupported ? readNumber(parts,28) : null;
         otaActive = otaCode === 2 || otaCode === 3 || otaCode === 4;
-        sensorOtaState = [27, 28, 29].includes(firmwareVersion) ? readNumber(parts,31) : null;
+        sensorOtaState = [27, 28, 29, 30].includes(firmwareVersion) ? readNumber(parts,31) : null;
         sensorOtaReady = sensorOtaState === 0 && readNumber(parts,32) === 1;
         sensorOtaRelease = sensorOtaState > 0 && readNumber(parts,33) === 1;
         const childVersion = readNumber(parts,34);
@@ -1690,7 +1728,7 @@ async function saveSettingsFromPanel() {
 
 async function saveSettings(useApplied = false, feedback = setCommandFeedback) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        feedback('対応親機（v23～v29）の状態を受信してから設定を保存してください。', true);
+        feedback('対応親機（v23～v30）の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];

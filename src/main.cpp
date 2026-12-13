@@ -468,7 +468,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[320];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,%u,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u,%u,%u,%lu,%lu,%lu,%ld,%u,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,%u,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u,%u,%u,%lu,%lu,%lu,%ld,%u,%u,%u",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -500,6 +500,7 @@ void handleBLENotify(uint32_t now) {
         static_cast<unsigned long>(controller.periodicOffMinutes()),
         static_cast<long>(controller.periodicSwitchRemainingSeconds(now)),
         controller.sensorFaultPeriodicEnabled() ? 1U : 0U,
+        static_cast<unsigned>(ffheater::STATUS_COMPAT_FIRMWARE_VERSION),
         static_cast<unsigned>(ffheater::FIRMWARE_VERSION));
     pStatusChar->setValue(message);
     pStatusChar->notify();
@@ -740,7 +741,15 @@ void setup() {
     saved.ignitionSeconds = prefs.getUInt("ignsec", ffheater::DEFAULT_IGNITION_SECONDS);
     saved.maxIgnitionAttempts = prefs.getUChar("ignmax", ffheater::DEFAULT_IGNITION_ATTEMPTS);
     saved.cooldownSeconds = prefs.getUInt("coolsec", ffheater::DEFAULT_COOLDOWN_SECONDS);
-    saved.startupDownCount = prefs.getUChar("startdown", 10);
+    saved.startupDownCount = prefs.getUChar("startdown", ffheater::DEFAULT_STARTUP_DOWN_COUNT);
+    // v30 changes the default startup correction from ten DOWN pulses to two.
+    // Migrate the old default once, while retaining any value chosen after
+    // this release through the migration marker.
+    if (!prefs.getBool("downv2", false)) {
+        saved.startupDownCount = ffheater::DEFAULT_STARTUP_DOWN_COUNT;
+        prefs.putUChar("startdown", saved.startupDownCount);
+        prefs.putBool("downv2", true);
+    }
     if (validSettings(saved)) controller.settings = saved;
     persistedCooldown = prefs.getBool("autooffcool", false);
     if (persistedCooldown) controller.restoreConservativeCooldown(millis());
