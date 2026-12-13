@@ -376,12 +376,17 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
         } else if (value == "W,0") {
             accepted = effect == ffheater::Command::NONE && !buttons[BTN_ON].high &&
                 !buttons[BTN_OFF].high && controller.releaseCooldown(now);
-        } else if (value == "A,1") {
+        } else if (value == "A,1" || value.startsWith("A,1,")) {
             // A fault/stop and an already queued start must not cancel out.
-            if (effect == ffheater::Command::OFF) accepted = false;
-            else {
-                controller.startAuto(now);
-                startPattern(PATTERN_AUTO);
+            unsigned long delayMinutes = 0;
+            char trailing = 0;
+            const bool hasDelay = value != "A,1";
+            const int matched = hasDelay ? sscanf(received.text, "A,1,%lu%c", &delayMinutes, &trailing) : 0;
+            accepted = effect != ffheater::Command::OFF &&
+                (!hasDelay || (matched == 1 && delayMinutes <= ffheater::MAX_AUTO_START_DELAY_MINUTES));
+            if (accepted) {
+                accepted = controller.scheduleAuto(now, static_cast<uint32_t>(delayMinutes));
+                if (accepted) startPattern(PATTERN_AUTO);
             }
         } else if (value == "A,2") {
             // Release automatic control without changing the current output.
@@ -472,7 +477,7 @@ void handleBLENotify(uint32_t now) {
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
     char message[320];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,%u,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u,%u,%u,%lu,%lu,%lu,%ld,%u,%u,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,%u,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u,%u,%u,%lu,%lu,%lu,%ld,%u,%u,%u,%u,%lu",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -505,7 +510,9 @@ void handleBLENotify(uint32_t now) {
         static_cast<long>(controller.periodicSwitchRemainingSeconds(now)),
         controller.sensorFaultPeriodicEnabled() ? 1U : 0U,
         static_cast<unsigned>(ffheater::STATUS_COMPAT_FIRMWARE_VERSION),
-        static_cast<unsigned>(ffheater::FIRMWARE_VERSION));
+        static_cast<unsigned>(ffheater::FIRMWARE_VERSION),
+        controller.autoStartPending() ? 1U : 0U,
+        static_cast<unsigned long>(controller.autoStartRemainingSeconds(now)));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -522,7 +529,8 @@ void printMac(const uint8_t* mac) {
     }
 }
 bool heaterStoppedForKeyChange() {
-    return !controller.active() && controller.state() == ffheater::HeaterState::OFF &&
+    return !controller.active() && !controller.autoStartPending() &&
+           controller.state() == ffheater::HeaterState::OFF &&
            !buttons[BTN_ON].high;
 }
 void newNowKey() {

@@ -132,7 +132,7 @@
 </div>
 <div class="connection-row">
     <p class="connection-summary">通信状態: <strong id="connectionSummary" role="status">BLE未接続</strong></p>
-    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v34</small>
+    <small class="page-version" aria-label="画面のHTMLバージョン">HTML v35</small>
 </div>
 <span id="statusTxt" hidden>未接続</span>
 <span id="espnowStatus" hidden>不明（BLE未接続）</span>
@@ -200,7 +200,7 @@
     <p id="cooldownRemainRow" hidden>再点火までの待機: <strong><span id="cooldownRemain">--</span></strong></p>
     <p>自動運転の停止理由: <strong><span id="stopReason">--</span></strong></p>
     <p style="font-size: 0.85em; color: #555;">取得不能のセンサーは、2回連続で正常に取得できると通常の判定に戻ります。ダクト温度を取得できない間は点火を確認できません。</p>
-    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-layout-v34</small></details>
+    <details class="version-detail"><summary>画面バージョン</summary><small id="htmlVersion" class="html-version">HTML v20261213-delay-v35</small></details>
     </div>
     <div class="card auto-summary" aria-label="現在の自動運転設定">
         <h3>現在の運転設定</h3>
@@ -241,6 +241,13 @@
 <div class="card">
     <h3>自動運転操作</h3>
     <p class="sensor-note">自動運転の方式・タイマー・温度条件は「設定」タブで変更します。</p>
+    <label for="autoStartDelay">自動制御の開始待ち時間</label>
+    <div class="input-group">
+        <select id="autoStartDelay" aria-describedby="autoStartDelayNote" disabled>
+            <option value="0" selected>すぐに開始</option>
+        </select>
+    </div>
+    <p class="sensor-note" id="autoStartDelayNote">親機が開始予約を保持するため、予約後にBLEが切れても開始します。</p>
     <div class="flex" style="margin-top:15px;">
         <button id="autoStartBtn" class="btn btn-success" onclick="startAutoMode()" disabled>自動制御を開始</button>
         <button id="autoReleaseBtn" class="btn" onclick="releaseAutoMode()" disabled>自動を解除</button>
@@ -772,6 +779,9 @@ document.addEventListener('change', markAutoSettingsEdited);
 window.onload = function() {
     const selDur = document.getElementById('selDur');
     for (let i = 1; i <= 12; i++) selDur.add(new Option(i + '時間', i * 60));
+
+    const autoStartDelay = document.getElementById('autoStartDelay');
+    for (let i = 1; i <= 60; i++) autoStartDelay.add(new Option(i + '分後', i));
     
     const tHour = document.getElementById('target_hour');
     for (let i = 0; i < 24; i++) tHour.add(new Option(i + '時', i));
@@ -858,6 +868,15 @@ function updatePeriodicSettingsUI() {
 async function startAutoMode() {
     if (document.getElementById('autoStartBtn').disabled) return;
     const attempt = ++autoStartSequence;
+    const delayMinutes = Number(document.getElementById('autoStartDelay').value);
+    if (!Number.isInteger(delayMinutes) || delayMinutes < 0 || delayMinutes > 60) {
+        setCommandFeedback('自動開始待ち時間を確認してください。', true);
+        return false;
+    }
+    if (delayMinutes > 0 && !autoStartDelaySupported) {
+        setCommandFeedback('開始待ち時間には親機v31以降が必要です。', true);
+        return false;
+    }
     let min = parseInt(document.getElementById('setDur').value, 10);
     if (!isNaN(min) && min > 720) {
         let h = Math.floor(min / 60);
@@ -878,11 +897,22 @@ async function startAutoMode() {
         cancelAutoStart();
         return;
     }
-    const accepted = await sendCommand('A,1');
+    const command = delayMinutes > 0 ? `A,1,${delayMinutes}` : 'A,1';
+    const accepted = await sendCommand(command);
     if (attempt !== autoStartSequence) return;
     if (!accepted || autoRunning === true) {
         cancelAutoStart();
         return;
+    }
+    if (delayMinutes > 0) {
+        clearTimeout(autoStartTimer);
+        autoStartTimer = null;
+        autoStartPending = false;
+        autoStartScheduled = true;
+        autoStartScheduledRemaining = delayMinutes * 60;
+        renderAutoRunStatus();
+        setCommandFeedback(`自動制御を${delayMinutes}分後に開始予約しました。`, false, true);
+        return true;
     }
     autoStartTimer = setTimeout(() => {
         cancelAutoStart();
@@ -891,12 +921,21 @@ async function startAutoMode() {
 }
 
 async function releaseAutoMode() {
-    if (autoRunning !== true) {
-        setCommandFeedback('自動運転は実行中ではありません。', true);
+    const scheduled = autoStartScheduled;
+    if (autoRunning !== true && !scheduled) {
+        setCommandFeedback('自動運転は実行中または開始予約中ではありません。', true);
         return false;
     }
-    if (!confirm('自動制御だけを解除します。運転中のヒーターは停止しません。')) return false;
-    return await sendCommand('A,2');
+    if (!confirm(scheduled ?
+        '自動開始の予約だけを解除します。ヒーターは停止しません。' :
+        '自動制御だけを解除します。運転中のヒーターは停止しません。')) return false;
+    const accepted = await sendCommand('A,2');
+    if (accepted) {
+        autoStartScheduled = false;
+        autoStartScheduledRemaining = 0;
+        renderAutoRunStatus();
+    }
+    return accepted;
 }
 
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
@@ -909,6 +948,9 @@ let gattWriteQueue = Promise.resolve();
 let autoStartSequence = 0;
 let autoStartPending = false;
 let autoStartTimer = null;
+let autoStartScheduled = false;
+let autoStartScheduledRemaining = 0;
+let autoStartDelaySupported = false;
 let autoRunning = null;
 let settingsSaving = false;
 const COMMAND_RESPONSE_TIMEOUT_MS = 5000;
@@ -960,7 +1002,7 @@ function bleDiag(event, detail = '') {
     renderBleDiagnostics();
 }
 async function copyBleDiagnostics() {
-    const payload = 'FF Heater BLE diagnostics v34\n' + bleDiagnosticText();
+    const payload = 'FF Heater BLE diagnostics v35\n' + bleDiagnosticText();
     const feedback = document.getElementById('bleDiagFeedback');
     try {
         if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('Clipboard API unavailable');
@@ -987,20 +1029,29 @@ function clearBleDiagnostics() {
     document.getElementById('bleDiagFeedback').textContent = 'ログを消去しました。';
 }
 renderBleDiagnostics();
-bleDiag('画面読み込み', 'version=v34; visibility=' + document.visibilityState);
+bleDiag('画面読み込み', 'version=v35; visibility=' + document.visibilityState);
 
 
 function renderAutoRunStatus() {
     const banner = document.getElementById('autoBanner');
-    const label = autoRunning === true ? '自動運転中' :
+    const label = autoStartScheduled ? `自動開始待機中（残り ${formatSeconds(autoStartScheduledRemaining)}）` :
+        autoRunning === true ? '自動運転中' :
         autoRunning === false ? '自動運転停止中' : '自動運転状態：未確認';
     if (banner.textContent !== label) banner.textContent = label;
     const button = document.getElementById('autoStartBtn');
-    button.textContent = autoRunning === true ? '自動制御中' :
+    button.textContent = autoStartScheduled ? '開始待機中…' : autoRunning === true ? '自動制御中' :
         autoStartPending ? '開始要求中…' : '自動制御を開始';
-    button.disabled = autoRunning !== false || autoStartPending || !cmdCharacteristic || !bleDevice?.gatt.connected;
+    const connected = !!cmdCharacteristic && !!bleDevice?.gatt.connected;
+    button.disabled = autoRunning !== false || autoStartPending || autoStartScheduled || !connected;
+    const delay = document.getElementById('autoStartDelay');
+    if (delay) delay.disabled = !connected || autoRunning !== false || autoStartPending || autoStartScheduled || !autoStartDelaySupported;
+    const delayNote = document.getElementById('autoStartDelayNote');
+    if (delayNote) delayNote.innerText = !autoStartDelaySupported ?
+        '開始待ち時間は親機v31以降で使用できます。0分（即時開始）は従来どおりです。' :
+        autoStartScheduled ? '開始予約中です。自動を解除すると予約だけを取り消します。' :
+        '親機が開始予約を保持するため、予約後にBLEが切れても開始します。';
     const releaseButton = document.getElementById('autoReleaseBtn');
-    if (releaseButton) releaseButton.disabled = autoRunning !== true || !cmdCharacteristic || !bleDevice?.gatt.connected;
+    if (releaseButton) releaseButton.disabled = !(autoRunning === true || autoStartScheduled) || !connected;
 }
 
 function cancelAutoStart() {
@@ -1008,6 +1059,8 @@ function cancelAutoStart() {
     autoStartPending = false;
     clearTimeout(autoStartTimer);
     autoStartTimer = null;
+    autoStartScheduled = false;
+    autoStartScheduledRemaining = 0;
     renderAutoRunStatus();
 }
 
@@ -1045,6 +1098,9 @@ function setControlsEnabled(enabled) {
 
 function clearLiveStatus() {
     autoRunning = null;
+    autoStartScheduled = false;
+    autoStartScheduledRemaining = 0;
+    autoStartDelaySupported = false;
     ignitionSettingsSupported = false;
     periodicSettingsSupported = false;
     cooldownReleaseAllowed = false;
@@ -1484,11 +1540,6 @@ function handleStatusUpdate(event) {
         document.getElementById('dataAge').style.color = communicationLost ? 'red' : '#555';
 
         autoRunning = parts[3] === '1' ? true : parts[3] === '0' ? false : null;
-        if (autoRunning === true && autoStartTimer !== null) cancelAutoStart();
-        else renderAutoRunStatus();
-        document.getElementById('autoState').innerText = parts[3] === '1' ? '有効（稼働中）' :
-            parts[3] === '0' ? '無効' : '不明';
-        document.getElementById('remainTime').innerText = parts[3] === '1' ? formatSeconds(readNumber(parts, 5)) : '--';
         const attempts = readNumber(parts, 15);
         const ignitionSeconds = readNumber(parts, 18);
         const maxAttempts = readNumber(parts, 19);
@@ -1497,10 +1548,21 @@ function handleStatusUpdate(event) {
         const wireFirmwareVersion = readNumber(parts, 20);
         const compatFirmwareVersion = parts.length >= 43 && Number.isInteger(readNumber(parts, 42)) ? readNumber(parts, 42) : wireFirmwareVersion;
         const firmwareVersion = parts.length >= 44 && Number.isInteger(readNumber(parts, 43)) ? readNumber(parts, 43) : compatFirmwareVersion;
-        ignitionSettingsSupported = [23, 24, 25, 26, 27, 28, 29, 30].includes(firmwareVersion) && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
+        ignitionSettingsSupported = Number.isInteger(firmwareVersion) && firmwareVersion >= 23 && firmwareVersion <= 31 && Number.isInteger(startupDownCount) && startupDownCount >= 0 && startupDownCount <= 30 && Number.isInteger(cooldownSeconds) && cooldownSeconds >= 60 && cooldownSeconds <= 3600 && Number.isInteger(ignitionSeconds) && ignitionSeconds >= 1 && ignitionSeconds <= 1800 && Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 5;
         periodicSettingsSupported = firmwareVersion >= 29 && parts.length >= 43 &&
             (readNumber(parts, 35) === 0 || readNumber(parts, 35) === 1) &&
             Number.isInteger(readNumber(parts, 37)) && Number.isInteger(readNumber(parts, 38));
+        autoStartDelaySupported = firmwareVersion >= 31 && parts.length >= 46 &&
+            (readNumber(parts, 44) === 0 || readNumber(parts, 44) === 1) &&
+            Number.isInteger(readNumber(parts, 45)) && readNumber(parts, 45) >= 0;
+        autoStartScheduled = autoStartDelaySupported && readNumber(parts, 44) === 1;
+        autoStartScheduledRemaining = autoStartScheduled ? readNumber(parts, 45) : 0;
+        if (autoRunning === true && autoStartTimer !== null) cancelAutoStart();
+        else renderAutoRunStatus();
+        document.getElementById('autoState').innerText = autoStartScheduled ?
+            `開始待機中（残り ${formatSeconds(autoStartScheduledRemaining)}）` :
+            parts[3] === '1' ? '有効（稼働中）' : parts[3] === '0' ? '無効' : '不明';
+        document.getElementById('remainTime').innerText = parts[3] === '1' ? formatSeconds(readNumber(parts, 5)) : '--';
 
         const currentOperationMode = periodicSettingsSupported ? readNumber(parts, 35) : 0;
         const periodicFallbackActive = periodicSettingsSupported && readNumber(parts, 36) === 1;
@@ -1746,7 +1808,7 @@ async function saveSettingsFromPanel() {
 
 async function saveSettings(useApplied = false, feedback = setCommandFeedback) {
     if (!ignitionSettingsSupported || !appliedAutoSettings) {
-        feedback('対応親機（v23～v30）の状態を受信してから設定を保存してください。', true);
+        feedback('対応親機（v23～v31）の状態を受信してから設定を保存してください。', true);
         return false;
     }
     const ids = ['setDur', ...AUTO_CONFIG_IDS];

@@ -108,6 +108,40 @@ void auto_release_keeps_current_heater_state() {
     CHECK(waiting.tick(30 * MINUTE) == Command::NONE);
 }
 
+void delayed_auto_start_is_parent_side_and_cancellable() {
+    Controller controller;
+    controller.settings.operationMode = OperationMode::PERIODIC;
+    controller.settings.durationMinutes = 30;
+    CHECK(controller.scheduleAuto(100, 5));
+    CHECK(controller.autoStartPending());
+    CHECK(controller.autoStartRemainingSeconds(100) == 300);
+    CHECK(!controller.canEnterMaintenance(100));
+    CHECK(controller.tick(100 + 5 * MINUTE - 1) == Command::NONE);
+    CHECK(controller.autoStartPending());
+    CHECK(controller.tick(100 + 5 * MINUTE) == Command::ON);
+    CHECK(!controller.autoStartPending());
+    CHECK(controller.active());
+    CHECK(controller.state() == HeaterState::PERIODIC_ON);
+
+    Controller cancelled;
+    cancelled.settings.operationMode = OperationMode::PERIODIC;
+    CHECK(cancelled.scheduleAuto(0, 10));
+    CHECK(cancelled.stopByUser(1) == Command::OFF);
+    CHECK(!cancelled.autoStartPending());
+    CHECK(cancelled.tick(10 * MINUTE) == Command::NONE);
+    CHECK(!cancelled.active());
+
+    Controller invalid;
+    CHECK(!invalid.scheduleAuto(0, ffheater::MAX_AUTO_START_DELAY_MINUTES + 1));
+
+    Controller wrapped;
+    wrapped.settings.operationMode = OperationMode::PERIODIC;
+    const uint32_t start = std::numeric_limits<uint32_t>::max() - 2 * MINUTE;
+    CHECK(wrapped.scheduleAuto(start, 5));
+    CHECK(wrapped.autoStartRemainingSeconds(static_cast<uint32_t>(start + 2 * MINUTE)) == 180);
+    CHECK(wrapped.tick(static_cast<uint32_t>(start + 5 * MINUTE)) == Command::ON);
+}
+
 void sensor_failure_migrates_and_keeps_elapsed_on_time() {
     Controller controller;
     controller.settings.sensorFaultPeriodic = true;
@@ -223,6 +257,7 @@ int main() {
         {"periodic bounds and cooldown priority", bounds_and_cooling_wait_are_enforced},
         {"manual stop does not restart cycle", manual_stop_does_not_restart_cycle},
         {"auto release keeps current heater state", auto_release_keeps_current_heater_state},
+        {"delayed auto start is parent-side and cancellable", delayed_auto_start_is_parent_side_and_cancellable},
         {"sensor migration carries elapsed ON time", sensor_failure_migrates_and_keeps_elapsed_on_time},
         {"sensor migration turns off after ON limit", migration_turns_off_immediately_after_on_limit},
         {"disabled migration preserves temperature control", disabled_migration_preserves_temperature_safety},

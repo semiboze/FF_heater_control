@@ -5,7 +5,7 @@
 
 namespace ffheater {
 
-constexpr uint8_t FIRMWARE_VERSION = 30;
+constexpr uint8_t FIRMWARE_VERSION = 31;
 // Field 20 is consumed by deployed HTML v31. Keep it within the known
 // compatibility range and append the actual firmware version to new R frames.
 constexpr uint8_t STATUS_COMPAT_VERSION = 28;
@@ -30,6 +30,7 @@ constexpr uint32_t MIN_PERIODIC_OFF_MINUTES = 10;
 constexpr uint32_t DEFAULT_PERIODIC_CYCLE_MINUTES = 30;
 constexpr uint32_t DEFAULT_PERIODIC_ON_MINUTES = 15;
 constexpr uint8_t DEFAULT_STARTUP_DOWN_COUNT = 2;
+constexpr uint32_t MAX_AUTO_START_DELAY_MINUTES = 60;
 
 enum class HeaterState : uint8_t { OFF, IGNITING, ON, UNCONFIRMED, PERIODIC_ON };
 enum class Command : uint8_t { NONE, ON, OFF };
@@ -139,7 +140,22 @@ public:
         if (active_ && !room.healthy && !duct.healthy) pendingSensorStop_ = true;
     }
 
+    bool scheduleAuto(uint32_t now, uint32_t delayMinutes) {
+        if (delayMinutes > MAX_AUTO_START_DELAY_MINUTES || active_ || autoStartPending_) return false;
+        if (delayMinutes == 0) {
+            startAuto(now);
+            return true;
+        }
+        autoStartPending_ = true;
+        autoStartAt_ = now;
+        autoStartDelayMs_ = delayMinutes * 60000UL;
+        stopReason_ = StopReason::NONE;
+        return true;
+    }
+
     void startAuto(uint32_t now) {
+        autoStartPending_ = false;
+        autoStartDelayMs_ = 0;
         const bool wasActive = active_;
         if (!wasActive) {
             if (state_ == HeaterState::OFF) attempts_ = 0;
@@ -174,6 +190,8 @@ public:
     // back to the user. This is deliberately different from stopByUser().
     void releaseAuto() {
         active_ = false;
+        autoStartPending_ = false;
+        autoStartDelayMs_ = 0;
         pendingCommStop_ = false;
         pendingSensorStop_ = false;
         fallback_ = false;
@@ -209,7 +227,7 @@ public:
         // Sensor faults must not prevent maintenance. If both readings are
         // fresh, retain the hot-duct veto. Physical shutdown is mandatory even
         // when readings are missing; this predicate cannot prove it.
-        return !active_ && state_ == HeaterState::OFF && !cooldownActive(now) &&
+        return !active_ && !autoStartPending_ && state_ == HeaterState::OFF && !cooldownActive(now) &&
             (!roomValid(now) || !ductValid(now) || duct.temperature - room.temperature < 4.0f);
     }
     bool canReleaseCooldown(uint32_t now) const {
@@ -237,6 +255,12 @@ public:
 
     Command tick(uint32_t now) {
         if (cooldown_ && !cooldownActive(now)) cooldown_ = false;
+        if (autoStartPending_) {
+            if (now - autoStartAt_ < autoStartDelayMs_) return Command::NONE;
+            autoStartPending_ = false;
+            autoStartDelayMs_ = 0;
+            startAuto(now);
+        }
         if (!active_) {
             // Manual ON can be confirmed without enabling auto or retrying.
             if (state_ == HeaterState::UNCONFIRMED && roomValid(now) && ductValid(now) &&
@@ -329,6 +353,13 @@ public:
     }
 
     bool active() const { return active_; }
+    bool autoStartPending() const { return autoStartPending_; }
+    uint32_t autoStartRemainingSeconds(uint32_t now) const {
+        if (!autoStartPending_ || autoStartDelayMs_ == 0) return 0;
+        const uint32_t elapsed = now - autoStartAt_;
+        return elapsed < autoStartDelayMs_ ?
+            (autoStartDelayMs_ - elapsed + 999UL) / 1000UL : 0;
+    }
     HeaterState state() const { return state_; }
     StopReason stopReason() const { return stopReason_; }
     uint8_t ignitionAttempts() const { return attempts_; }
@@ -406,6 +437,9 @@ public:
 
 private:
     bool active_ = false;
+    bool autoStartPending_ = false;
+    uint32_t autoStartAt_ = 0;
+    uint32_t autoStartDelayMs_ = 0;
     bool hasPacket_ = false;
     bool pendingCommStop_ = false;
     bool pendingSensorStop_ = false;
@@ -518,6 +552,8 @@ private:
 
     Command stop(StopReason reason, uint32_t now, bool disableAuto) {
         state_ = HeaterState::OFF;
+        autoStartPending_ = false;
+        autoStartDelayMs_ = 0;
         if (disableAuto) {
             active_ = false;
             pendingCommStop_ = false;

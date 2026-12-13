@@ -89,6 +89,14 @@ assert.equal(elements.get('setMode').value, '1');
 assert.equal(elements.get('setCycle').value, '30');
 assert.equal(elements.get('setPeriodicOn').value, '15');
 assert.equal(elements.get('setSensorFallback').value, '1');
+const delayedStatus = [...periodicStatus, '1', '300'];
+delayedStatus[3] = '0'; delayedStatus[4] = '0'; delayedStatus[43] = '31';
+packet(delayedStatus);
+assert.equal(run('autoStartDelaySupported'), true);
+assert.equal(run('autoStartScheduled'), true);
+assert.equal(value('autoState'), '開始待機中（残り 5分 0秒）');
+assert.equal(elements.get('autoStartDelay').disabled, true, 'Disconnected controls remain disabled');
+packet(periodicStatus);
 assert.match(html, /<select id="setCycle"[\s\S]*value="25"[\s\S]*value="180"/);
 assert.match(elements.get('setPeriodicOn').innerHTML, /value="15"/);
 assert.equal(elements.get('periodicFallbackRow').hidden, false);
@@ -114,6 +122,7 @@ const operationHtml = html.split('id="autoPanel"')[1].split('id="sensorPanel"')[
 const settingsHtml = html.split('id="sensorPanel"')[1].split('<nav')[0];
 assert(operationHtml.includes('autoStartBtn'));
 assert(operationHtml.includes('autoReleaseBtn'));
+assert(operationHtml.includes('autoStartDelay'));
 assert(!operationHtml.includes('id="setDur"'));
 assert(!operationHtml.includes('id="setCycle"'));
 assert(settingsHtml.includes('id="setDur"'));
@@ -218,6 +227,25 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     await acknowledge('A,2');
     assert.equal(await released, true);
     assert.equal(writes.at(-1), 'A,2');
+    const delayedReady = [...delayedStatus];
+    delayedReady[44] = '0'; delayedReady[45] = '0';
+    packet(delayedReady);
+    elements.get('autoStartDelay').value = '5';
+    run('autoConfigDirty = false; isSettingsDirty = false; renderAutoRunStatus()');
+    const delayedStart = run('startAutoMode()');
+    await flushWrites();
+    const delayedSettings = writes.at(-1);
+    assert.match(delayedSettings, /^S,/);
+    await acknowledge(delayedSettings);
+    await flushWrites();
+    assert.equal(writes.at(-1), 'A,1,5');
+    await acknowledge('A,1,5');
+    assert.equal(await delayedStart, true);
+    assert.equal(run('autoStartScheduled'), true);
+    const scheduledRelease = run('releaseAutoMode()');
+    await acknowledge('A,2');
+    assert.equal(await scheduledRelease, true);
+    assert.equal(run('autoStartScheduled'), false);
     for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'],
         ['setIgnSec', '300'], ['setIgnMax', '3'], ['setCooldown', '600'], ['setStartupDown', '10'],
         ['setMode', '1'], ['setCycle', '60'], ['setPeriodicOn', '20'], ['setSensorFallback', '1']])
