@@ -5,6 +5,10 @@
 
 namespace ffheater {
 
+constexpr uint8_t FIRMWARE_VERSION = 29;
+// Field 20 is consumed by deployed HTML v31. Keep it within the known
+// compatibility range and append the actual firmware version to new R frames.
+constexpr uint8_t STATUS_COMPAT_VERSION = 28;
 constexpr uint32_t COMM_TIMEOUT_MS = 150000UL;
 constexpr uint32_t COOLDOWN_MS = 600000UL;
 constexpr uint32_t DEFAULT_COOLDOWN_SECONDS = 600;
@@ -15,16 +19,28 @@ constexpr uint32_t DEFAULT_IGNITION_SECONDS = 300;
 constexpr uint8_t DEFAULT_IGNITION_ATTEMPTS = 3;
 constexpr uint32_t MAX_IGNITION_SECONDS = 1800;
 constexpr uint8_t IGNITION_ATTEMPTS_LIMIT = 5;
+constexpr uint32_t MIN_PERIODIC_CYCLE_MINUTES = 25;
+constexpr uint32_t MAX_PERIODIC_CYCLE_MINUTES = 180;
+constexpr uint32_t PERIODIC_STEP_MINUTES = 5;
+constexpr uint32_t MIN_PERIODIC_ON_MINUTES = 15;
+constexpr uint32_t MIN_PERIODIC_OFF_MINUTES = 10;
+constexpr uint32_t DEFAULT_PERIODIC_CYCLE_MINUTES = 30;
+constexpr uint32_t DEFAULT_PERIODIC_ON_MINUTES = 15;
 
-enum class HeaterState : uint8_t { OFF, IGNITING, ON, UNCONFIRMED };
+enum class HeaterState : uint8_t { OFF, IGNITING, ON, UNCONFIRMED, PERIODIC_ON };
 enum class Command : uint8_t { NONE, ON, OFF };
-enum class ControlMode : uint8_t { NORMAL, ROOM_FALLBACK, DUCT_UNCONFIRMED, SENSOR_STOP };
+enum class OperationMode : uint8_t { TEMPERATURE, PERIODIC };
+enum class ControlMode : uint8_t { NORMAL, ROOM_FALLBACK, DUCT_UNCONFIRMED, SENSOR_STOP, PERIODIC };
 enum class StopReason : uint8_t {
     NONE, USER, TIMER, BOTH_SENSORS, COMM_TIMEOUT, IGNITION_FAILED, ROOM_LIMIT, TEMPERATURE
 };
 
 struct Settings {
     uint32_t durationMinutes = 60;
+    OperationMode operationMode = OperationMode::TEMPERATURE;
+    uint32_t periodicCycleMinutes = DEFAULT_PERIODIC_CYCLE_MINUTES;
+    uint32_t periodicOnMinutes = DEFAULT_PERIODIC_ON_MINUTES;
+    bool sensorFaultPeriodic = false;
     float onTemperature = 10.0f;
     float offTemperature = 15.0f;
     float ductRise = 4.0f; // Current room-to-duct difference; rise from baseline only in room fallback.
@@ -33,6 +49,18 @@ struct Settings {
     uint32_t cooldownSeconds = DEFAULT_COOLDOWN_SECONDS;
     uint8_t startupDownCount = 10;
 };
+
+inline bool validPeriodicSettings(const Settings& settings) {
+    return (settings.operationMode == OperationMode::TEMPERATURE ||
+            settings.operationMode == OperationMode::PERIODIC) &&
+        settings.periodicCycleMinutes >= MIN_PERIODIC_CYCLE_MINUTES &&
+        settings.periodicCycleMinutes <= MAX_PERIODIC_CYCLE_MINUTES &&
+        settings.periodicCycleMinutes % PERIODIC_STEP_MINUTES == 0 &&
+        settings.periodicOnMinutes >= MIN_PERIODIC_ON_MINUTES &&
+        settings.periodicOnMinutes % PERIODIC_STEP_MINUTES == 0 &&
+        settings.periodicCycleMinutes >= MIN_PERIODIC_OFF_MINUTES &&
+        settings.periodicOnMinutes <= settings.periodicCycleMinutes - MIN_PERIODIC_OFF_MINUTES;
+}
 
 // Nonblocking startup DOWN sequence, using the same wrap-safe clock as control.
 class StartupDownSequence {
@@ -108,7 +136,8 @@ public:
     }
 
     void startAuto(uint32_t now) {
-        if (!active_) {
+        const bool wasActive = active_;
+        if (!wasActive) {
             if (state_ == HeaterState::OFF) attempts_ = 0;
             // Preserve a manual attempt that may still be starting.
             if (state_ == HeaterState::UNCONFIRMED && roomValid(now) && ductValid(now)) {
@@ -120,6 +149,17 @@ public:
                     fallback_ = false;
                 } else state_ = HeaterState::IGNITING;
             }
+            activeMode_ = settings.operationMode;
+            periodicFallback_ = false;
+            periodicInitialWait_ = activeMode_ == OperationMode::PERIODIC;
+            periodicCycleMinutes_ = settings.periodicCycleMinutes;
+            periodicOnMinutes_ = settings.periodicOnMinutes;
+            periodicOffStartedAt_ = now;
+            if (activeMode_ == OperationMode::PERIODIC && state_ == HeaterState::ON) {
+                state_ = HeaterState::PERIODIC_ON;
+                periodicInitialWait_ = false;
+                periodicOnStartedAt_ = onCommandStartedAt_;
+            }
         }
         active_ = true;
         autoStartedAt_ = now;
@@ -127,6 +167,10 @@ public:
     }
 
     Command stopByUser(uint32_t now) { return stop(StopReason::USER, now, true); }
+
+    // Reserved for an explicit parent-side safety/alarm input. Safety stops
+    // always disable automatic operation and cannot be converted to a cycle.
+    Command stopBySafety(StopReason reason, uint32_t now) { return stop(reason, now, true); }
 
     void recordManualOn(uint32_t now) {
         beginIgnition(now);
@@ -182,6 +226,17 @@ public:
                 duct.temperature - room.temperature >= settings.ductRise)
                 state_ = HeaterState::ON;
             return Command::NONE;
+        }
+
+        if (activeMode_ == OperationMode::PERIODIC) return tickPeriodic(now);
+
+        // A configured sensor-fault migration is deliberately limited to an
+        // OFF state or a confirmed ON state. An ignition attempt that has not
+        // been confirmed must still fail through the normal safety path.
+        if (settings.sensorFaultPeriodic && sensorAnomaly(now) &&
+            (state_ == HeaterState::OFF || state_ == HeaterState::ON)) {
+            migrateToPeriodic(now);
+            return tickPeriodic(now);
         }
 
         // Stop decisions always precede ignition and retries, including while
@@ -260,6 +315,22 @@ public:
     HeaterState state() const { return state_; }
     StopReason stopReason() const { return stopReason_; }
     uint8_t ignitionAttempts() const { return attempts_; }
+    OperationMode operationMode(uint32_t) const {
+        return active_ ? activeMode_ : settings.operationMode;
+    }
+    bool periodicFallback() const { return active_ && periodicFallback_; }
+    uint32_t periodicCycleMinutes() const {
+        return active_ && activeMode_ == OperationMode::PERIODIC ? periodicCycleMinutes_ : settings.periodicCycleMinutes;
+    }
+    uint32_t periodicOnMinutes() const {
+        return active_ && activeMode_ == OperationMode::PERIODIC ? periodicOnMinutes_ : settings.periodicOnMinutes;
+    }
+    uint32_t periodicOffMinutes() const {
+        const uint32_t cycle = periodicCycleMinutes();
+        const uint32_t on = periodicOnMinutes();
+        return cycle >= on ? cycle - on : 0;
+    }
+    bool sensorFaultPeriodicEnabled() const { return settings.sensorFaultPeriodic; }
     bool communicationValid(uint32_t now) const {
         return hasPacket_ && now - lastPacketAt_ < COMM_TIMEOUT_MS;
     }
@@ -269,6 +340,7 @@ public:
     bool roomValid(uint32_t now) const { return communicationValid(now) && room.healthy; }
     bool ductValid(uint32_t now) const { return communicationValid(now) && duct.healthy; }
     ControlMode mode(uint32_t now) const {
+        if (operationMode(now) == OperationMode::PERIODIC) return ControlMode::PERIODIC;
         if (!roomValid(now) && !ductValid(now)) return ControlMode::SENSOR_STOP;
         if (!roomValid(now)) return ControlMode::ROOM_FALLBACK;
         if (!ductValid(now)) return ControlMode::DUCT_UNCONFIRMED;
@@ -291,6 +363,29 @@ public:
         const uint32_t duration = settings.durationMinutes * 60000UL;
         return elapsed < duration ? (duration - elapsed) / 1000UL : 0;
     }
+    int32_t periodicSwitchRemainingSeconds(uint32_t now) const {
+        if (!active_ || activeMode_ != OperationMode::PERIODIC) return -1;
+        uint32_t remaining = 0;
+        if (state_ == HeaterState::PERIODIC_ON) {
+            const uint32_t elapsed = now - periodicOnStartedAt_;
+            const uint32_t duration = periodicOnMinutes_ * 60000UL;
+            remaining = elapsed < duration ? duration - elapsed : 0;
+        } else if (periodicInitialWait_) {
+            remaining = cooldownActive(now) ? cooldownDurationMs_ - (now - cooldownStartedAt_) : 0;
+        } else {
+            const uint32_t elapsed = now - periodicOffStartedAt_;
+            const uint32_t duration = periodicCycleMinutes_ >= periodicOnMinutes_ ?
+                (periodicCycleMinutes_ - periodicOnMinutes_) * 60000UL : 0;
+            remaining = elapsed < duration ? duration - elapsed : 0;
+            if (cooldownActive(now)) {
+                const uint32_t cooldown = cooldownDurationMs_ - (now - cooldownStartedAt_);
+                if (cooldown > remaining) remaining = cooldown;
+            }
+        }
+        const uint32_t timer = autoRemainingSeconds(now) * 1000UL;
+        if (timer < remaining) remaining = timer;
+        return static_cast<int32_t>((remaining + 999UL) / 1000UL);
+    }
 
 private:
     bool active_ = false;
@@ -311,17 +406,97 @@ private:
     bool baselineValid_ = false;
     float baselineTemperature_ = NAN;
     uint32_t baselineStartedAt_ = 0;
+    bool onCommandIssued_ = false;
+    uint32_t onCommandStartedAt_ = 0;
+    OperationMode activeMode_ = OperationMode::TEMPERATURE;
+    bool periodicFallback_ = false;
+    bool periodicInitialWait_ = false;
+    uint32_t periodicCycleMinutes_ = DEFAULT_PERIODIC_CYCLE_MINUTES;
+    uint32_t periodicOnMinutes_ = DEFAULT_PERIODIC_ON_MINUTES;
+    uint32_t periodicOnStartedAt_ = 0;
+    uint32_t periodicOffStartedAt_ = 0;
 
     void beginIgnition(uint32_t now) {
         stopReason_ = StopReason::NONE;
         state_ = HeaterState::IGNITING;
         attempts_ = 1;
         lastAttemptAt_ = now;
+        onCommandIssued_ = true;
+        onCommandStartedAt_ = now;
         baselineValid_ = ductValid(now);
         baselineTemperature_ = baselineValid_ ? duct.temperature : NAN;
         baselineStartedAt_ = now;
         fallback_ = !roomValid(now) && ductValid(now);
         fallbackStartedAt_ = now;
+    }
+
+    bool sensorAnomaly(uint32_t now) const {
+        return !communicationValid(now) || !roomValid(now) || !ductValid(now);
+    }
+
+    void migrateToPeriodic(uint32_t now) {
+        activeMode_ = OperationMode::PERIODIC;
+        periodicFallback_ = true;
+        periodicCycleMinutes_ = settings.periodicCycleMinutes;
+        periodicOnMinutes_ = settings.periodicOnMinutes;
+        if (state_ == HeaterState::ON) {
+            state_ = HeaterState::PERIODIC_ON;
+            periodicInitialWait_ = false;
+            periodicOnStartedAt_ = onCommandIssued_ ? onCommandStartedAt_ : now;
+        } else {
+            state_ = HeaterState::OFF;
+            periodicInitialWait_ = true;
+            periodicOffStartedAt_ = now;
+        }
+        pendingCommStop_ = false;
+        pendingSensorStop_ = false;
+        fallback_ = false;
+        baselineValid_ = false;
+    }
+
+    Command beginPeriodicOn(uint32_t now) {
+        // Settings changed during the previous cycle take effect here, never
+        // halfway through the current ON or OFF interval.
+        periodicCycleMinutes_ = settings.periodicCycleMinutes;
+        periodicOnMinutes_ = settings.periodicOnMinutes;
+        periodicInitialWait_ = false;
+        periodicOnStartedAt_ = now;
+        onCommandIssued_ = true;
+        onCommandStartedAt_ = now;
+        state_ = HeaterState::PERIODIC_ON;
+        stopReason_ = StopReason::NONE;
+        return Command::ON;
+    }
+
+    Command tickPeriodic(uint32_t now) {
+        if (now - autoStartedAt_ >= settings.durationMinutes * 60000UL)
+            return stop(StopReason::TIMER, now, true);
+
+        if (state_ == HeaterState::PERIODIC_ON) {
+            const uint32_t elapsed = now - periodicOnStartedAt_;
+            if (elapsed >= periodicOnMinutes_ * 60000UL) {
+                state_ = HeaterState::OFF;
+                periodicOffStartedAt_ = now;
+                restoreCooldown(now);
+                return Command::OFF;
+            }
+            return Command::NONE;
+        }
+
+        // A non-periodic state must never be hidden by periodic scheduling;
+        // this is a defensive stop for an impossible mixed state.
+        if (state_ != HeaterState::OFF)
+            return stop(StopReason::IGNITION_FAILED, now, true);
+
+        if (periodicInitialWait_) {
+            if (cooldownActive(now)) return Command::NONE;
+            return beginPeriodicOn(now);
+        }
+
+        const uint32_t offDuration = periodicCycleMinutes_ >= periodicOnMinutes_ ?
+            (periodicCycleMinutes_ - periodicOnMinutes_) * 60000UL : 0;
+        if (now - periodicOffStartedAt_ < offDuration || cooldownActive(now)) return Command::NONE;
+        return beginPeriodicOn(now);
     }
 
     Command stop(StopReason reason, uint32_t now, bool disableAuto) {
@@ -334,6 +509,8 @@ private:
         stopReason_ = reason;
         fallback_ = false;
         baselineValid_ = false;
+        periodicFallback_ = false;
+        periodicInitialWait_ = false;
         restoreCooldown(now);
         return Command::OFF;
     }

@@ -1,5 +1,13 @@
 # OTA maintenance design and parent implementation (hardware verification pending)
 
+## Current parent release (firmware v29 / HTML v32)
+
+- Adds temperature-control / sensor-independent periodic operation. Periodic settings are stored in NVS (`opmode`, `cyclemin`, `periodon`, `sensperiod`); automatic sensor-fault migration preserves the existing timer and ON elapsed time.
+- Keeps the child firmware, OTA authentication, maintenance interlock, `min_spiffs.csv` partition layout and child-OTA運転禁止 unchanged.
+- The deployed HTML v31 compatibility field remains 28; the actual v29 marker is appended to new status frames so old HTML can continue temperature-control operation while HTML v32 enables periodic settings.
+- Build command: `PLATFORMIO_CORE_DIR=<task-local-cache> pio run -e control`. Verify `.pio/build/control/firmware.bin` is no larger than 1966080 bytes before OTA.
+- Hardware verification for this release is pending; see `docs/SPECIFICATION_LEDGER.md`.
+
 ## Parent (firmware v26 / HTML v28 (v23-v25 supported by HTML v28 for migration))
 - Physical ESP32-D0WD-V3, 4MB verified 2026-11-29; use min_spiffs.csv (two 0x1E0000 OTA slots; NVS unchanged from huge_app.csv). First migration requires USB. Back up 4MB locally; contains private keys; never commit backup. Do not erase all flash.
 - Initial USB: compile and check firmware.bin size against 1966080 bytes, upload with actual USB port, open 115200 serial monitor, send OTA INIT once, store generated 24-character password securely. OTA STATUS reports readiness without password; OTA RESET replaces password via USB.

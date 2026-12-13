@@ -76,6 +76,20 @@ packet(normal);
 assert.equal(value('liveHeater'), '運転中(ON)');
 assert.equal(value('liveCooldown'), '待機なし');
 assert.equal(elements.get('releaseCooldownBtn').hidden, true);
+const periodicStatus = [...normal, '1', '1', '30', '15', '15', '900', '1', '29'];
+periodicStatus[4] = '4'; periodicStatus[13] = '4';
+packet(periodicStatus);
+assert.equal(value('operationMode'), '周期運転（センサー異常から移行）');
+assert.equal(value('controlMode'), '周期運転（センサー非依存）');
+assert.equal(value('heaterState'), '周期運転ON指令中（燃焼未確認）');
+assert.equal(value('periodicSwitch'), '15分 0秒');
+assert.equal(value('autoModeValue'), '周期運転');
+assert.equal(elements.get('setMode').value, '1');
+assert.equal(elements.get('setCycle').value, '30');
+assert.equal(elements.get('setPeriodicOn').value, '15');
+assert.equal(elements.get('setSensorFallback').value, '1');
+assert.equal(elements.get('periodicFallbackRow').hidden, false);
+packet(normal);
 const waitingCooldown = [...normal]; waitingCooldown[2] = '10'; waitingCooldown[3] = '0'; waitingCooldown[4] = '0'; waitingCooldown[17] = '90'; waitingCooldown[25] = '1';
 packet(waitingCooldown);
 assert.equal(value('liveHeater'), '再点火待機中');
@@ -178,6 +192,18 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
     const writes = [];
     context.writeSuccess = async bytes => writes.push(new TextDecoder().decode(bytes));
     run('cmdCharacteristic = {writeValue: writeSuccess};');
+    packet(periodicStatus);
+    for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'],
+        ['setIgnSec', '300'], ['setIgnMax', '3'], ['setCooldown', '600'], ['setStartupDown', '10'],
+        ['setMode', '1'], ['setCycle', '60'], ['setPeriodicOn', '20'], ['setSensorFallback', '1']])
+        elements.get(id).value = val;
+    const extendedSave = run('saveSettings()');
+    await acknowledge('S,60,10,15,4,300,3,600,10,1,60,20,1');
+    assert.equal(await extendedSave, true);
+    assert.equal(writes.at(-1), 'S,60,10,15,4,300,3,600,10,1,60,20,1');
+    packet(normal);
+    for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['setDuct', '4'], ['setIgnSec', '300'], ['setIgnMax', '3'], ['setCooldown', '600'], ['setStartupDown', '10']]) elements.get(id).value = val;
+    run('isSettingsDirty = true;');
     const acceptedSave = run('saveSettings()');
     assert.equal(run('isSettingsDirty'), true);
     assert.match(value('commandFeedback'), /応答を確認/);
@@ -269,6 +295,10 @@ for (const [id, val] of [['setDur', '60'], ['setOn', '10'], ['setOff', '15'], ['
         return command.startsWith('S,') ? new Promise(resolve => { completeSettingsWrite = resolve; }) : Promise.resolve();
     };
     run('cmdCharacteristic = {writeValue: writeSlowSettings};');
+    // The start-button serialization test requires the parent to be stopped;
+    // keep the fixture aligned with the production guard.
+    const readyToStart = [...normal]; readyToStart[3] = '0'; readyToStart[4] = '0';
+    packet(readyToStart);
     const inflightStart = run('startAutoMode()');
     await flushWrites();
     assert.deepEqual(inflightWrites, ['S,60,10,15,4,300,3,600,10']);

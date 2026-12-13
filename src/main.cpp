@@ -254,6 +254,7 @@ class MyCallbacks : public BLECharacteristicCallbacks {
 
 bool validSettings(const ffheater::Settings& settings) {
     return settings.durationMinutes > 0 && settings.durationMinutes <= UINT32_MAX / 60000UL
+        && ffheater::validPeriodicSettings(settings)
         && std::isfinite(settings.onTemperature) && std::isfinite(settings.offTemperature)
         && settings.onTemperature < settings.offTemperature
         && std::isfinite(settings.ductRise) && settings.ductRise >= 0.1f && settings.ductRise <= 30.0f
@@ -396,20 +397,35 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 !buttons[BTN_OFF].high && !buttons[BTN_UP].high && !buttons[BTN_DOWN].high;
             if (accepted) { startupDown.cancel(); accepted = triggerButton(button); }
         } else if (value.startsWith("S,")) {
-            ffheater::Settings settings;
+            // The original eight-field S command remains accepted so an old
+            // HTML page can still change temperature settings. New pages add
+            // mode, cycle minutes, ON minutes and sensor-fault migration.
+            ffheater::Settings settings = controller.settings;
             unsigned long duration = 0, ignitionSeconds = 0, maxAttempts = 0, cooldownSeconds = 0, startupDownCount = 0;
+            unsigned long operationMode = 0, periodicCycleMinutes = 0,
+                          periodicOnMinutes = 0, sensorFaultPeriodic = 0;
             char extra = 0;
-            const int fields = sscanf(received.text, "S,%lu,%f,%f,%f,%lu,%lu,%lu,%lu%c", &duration,
+            const int fields = sscanf(received.text,
+                "S,%lu,%f,%f,%f,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu%c", &duration,
                 &settings.onTemperature, &settings.offTemperature, &settings.ductRise,
-                &ignitionSeconds, &maxAttempts, &cooldownSeconds, &startupDownCount, &extra);
+                &ignitionSeconds, &maxAttempts, &cooldownSeconds, &startupDownCount,
+                &operationMode, &periodicCycleMinutes, &periodicOnMinutes,
+                &sensorFaultPeriodic, &extra);
             settings.durationMinutes = duration;
             settings.ignitionSeconds = ignitionSeconds;
             settings.cooldownSeconds = cooldownSeconds;
             if (maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT)
                 settings.maxIgnitionAttempts = static_cast<uint8_t>(maxAttempts);
             if (startupDownCount <= 30) settings.startupDownCount = static_cast<uint8_t>(startupDownCount);
-            accepted = fields == 8 && startupDownCount <= 30 && maxAttempts >= 1 &&
-                maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT && validSettings(settings);
+            if (fields == 12) {
+                if (operationMode <= 1) settings.operationMode = static_cast<ffheater::OperationMode>(operationMode);
+                settings.periodicCycleMinutes = periodicCycleMinutes;
+                settings.periodicOnMinutes = periodicOnMinutes;
+                settings.sensorFaultPeriodic = sensorFaultPeriodic == 1;
+            }
+            accepted = (fields == 8 || fields == 12) && startupDownCount <= 30 && maxAttempts >= 1 &&
+                maxAttempts <= ffheater::IGNITION_ATTEMPTS_LIMIT &&
+                (fields != 12 || (operationMode <= 1 && sensorFaultPeriodic <= 1)) && validSettings(settings);
             if (accepted) {
                 controller.settings = settings;
                 prefs.putInt("duration", settings.durationMinutes);
@@ -421,6 +437,10 @@ void handleCommands(uint32_t now, ffheater::Command& effect) {
                 prefs.putUChar("ignmax", settings.maxIgnitionAttempts);
                 prefs.putUInt("coolsec", settings.cooldownSeconds);
                 prefs.putUChar("startdown", settings.startupDownCount);
+                prefs.putUChar("opmode", static_cast<uint8_t>(settings.operationMode));
+                prefs.putUInt("cyclemin", settings.periodicCycleMinutes);
+                prefs.putUInt("periodon", settings.periodicOnMinutes);
+                prefs.putBool("sensperiod", settings.sensorFaultPeriodic);
                 startPattern(PATTERN_SETTING);
             }
         } else accepted = false;
@@ -446,9 +466,9 @@ void handleBLENotify(uint32_t now) {
     lastNotifyTime = now;
     const auto& settings = controller.settings;
     // R fields 0..10 are unchanged; fields 11..17 add sensor/fallback details.
-    char message[240];
+    char message[320];
     snprintf(message, sizeof(message),
-        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,28,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u",
+        "R,%.1f,%.1f,%u,%u,%lu,%lu,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%ld,%u,%u,%lu,%lu,%u,%u,%lu,%ld,%ld,%ld,%u,%u,%u,%u,%u,%lu,%u,%u,%u,%u,%u,%u,%lu,%lu,%lu,%ld,%u,%u",
         controller.roomValid(now) ? controller.room.temperature : NAN,
         controller.ductValid(now) ? controller.duct.temperature : NAN,
         controller.active() ? 1U : 0U, static_cast<unsigned>(controller.state()),
@@ -464,6 +484,7 @@ void handleBLENotify(uint32_t now) {
         static_cast<unsigned long>(controller.cooldownRemainingSeconds(now)),
         static_cast<unsigned long>(settings.ignitionSeconds),
         static_cast<unsigned>(settings.maxIgnitionAttempts),
+        static_cast<unsigned>(ffheater::STATUS_COMPAT_VERSION),
         static_cast<unsigned long>(settings.cooldownSeconds),
         static_cast<long>(controller.ignitionRemainingSeconds(now)),
         outputAgeSeconds(BTN_ON), outputAgeSeconds(BTN_OFF),
@@ -472,7 +493,14 @@ void handleBLENotify(uint32_t now) {
         ota.state(), canStartOta(now) ? 1U : 0U,
         static_cast<unsigned long>(ota.remainingSeconds(now)),
         static_cast<unsigned>(sensorOtaLock.state()), canStartSensorOta(now) ? 1U : 0U,
-        canReleaseSensorOta(now) ? 1U : 0U, static_cast<unsigned>(sensorFirmwareVersion));
+        canReleaseSensorOta(now) ? 1U : 0U, static_cast<unsigned>(sensorFirmwareVersion),
+        static_cast<unsigned>(controller.operationMode(now)), controller.periodicFallback() ? 1U : 0U,
+        static_cast<unsigned long>(controller.periodicCycleMinutes()),
+        static_cast<unsigned long>(controller.periodicOnMinutes()),
+        static_cast<unsigned long>(controller.periodicOffMinutes()),
+        static_cast<long>(controller.periodicSwitchRemainingSeconds(now)),
+        controller.sensorFaultPeriodicEnabled() ? 1U : 0U,
+        static_cast<unsigned>(ffheater::FIRMWARE_VERSION));
     pStatusChar->setValue(message);
     pStatusChar->notify();
 }
@@ -702,6 +730,10 @@ void setup() {
     Serial.printf("OTA image target: %s\n", ffheater::OtaMaintenance::imageMarker());
     ffheater::Settings saved;
     saved.durationMinutes = prefs.getInt("duration", 60);
+    saved.operationMode = static_cast<ffheater::OperationMode>(prefs.getUChar("opmode", 0));
+    saved.periodicCycleMinutes = prefs.getUInt("cyclemin", ffheater::DEFAULT_PERIODIC_CYCLE_MINUTES);
+    saved.periodicOnMinutes = prefs.getUInt("periodon", ffheater::DEFAULT_PERIODIC_ON_MINUTES);
+    saved.sensorFaultPeriodic = prefs.getBool("sensperiod", false);
     saved.onTemperature = prefs.getFloat("ontemp", 10.0);
     saved.offTemperature = prefs.getFloat("offtemp", 15.0);
     saved.ductRise = prefs.getFloat("ductdiff", 4.0f);
