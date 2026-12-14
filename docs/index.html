@@ -1891,7 +1891,7 @@ async function saveSettings(useApplied = false, feedback = setCommandFeedback) {
     const config = useApplied ? appliedAutoSettings : parsed.slice(1);
     const [onT, offT, ductT, seconds, attempts, cooldownSeconds, startupDownCount,
         operationMode, cycleMinutes, periodicOnMinutes, sensorFallback] = config;
-    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT < 0.1 || ductT > 30 || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || !Number.isInteger(attempts) || attempts < 1 || attempts > 5 || !Number.isInteger(cooldownSeconds) || cooldownSeconds < 60 || cooldownSeconds > 3600 || !Number.isInteger(startupDownCount) || startupDownCount < 0 || startupDownCount > 30) {
+    if (!Number.isInteger(dur) || dur <= 0 || dur > 71582 || ![onT, offT, ductT].every(Number.isFinite) || onT >= offT || ductT < 0.1 || ductT > 30 || !Number.isInteger(seconds) || seconds < 1 || seconds > 1800 || !Number.isInteger(attempts) || attempts < 1 || attempts > 5 || !Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || cooldownSeconds % 60 !== 0 || cooldownSeconds > 3600 || !Number.isInteger(startupDownCount) || startupDownCount < 0 || startupDownCount > 30) {
         if (onT >= offT) {
             feedback('ONトリガー温度はOFFトリガー温度より低くしてください。', true);
             return false;
